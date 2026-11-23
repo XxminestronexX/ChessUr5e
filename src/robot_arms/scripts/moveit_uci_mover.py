@@ -17,6 +17,7 @@ Uso:
 """
 import os
 import sys
+import struct
 import time
 import math
 import re
@@ -50,6 +51,91 @@ from spawn_utils import (
     get_square_world_pose,
     is_aruco_currently_detected
 )
+
+
+def read_stl_vertices(path: str) -> np.ndarray:
+    """Legge i vertici da un file STL binario o ASCII (coordinate in mm)."""
+    with open(path, 'rb') as f:
+        f.read(80)
+        count_bytes = f.read(4)
+        if len(count_bytes) < 4:
+            raise ValueError(f"STL non valido: {path}")
+        n_tris = struct.unpack('<I', count_bytes)[0]
+        f.seek(0, os.SEEK_END)
+        if f.tell() == 84 + n_tris * 50:
+            f.seek(84)
+            data = np.fromfile(f, dtype=np.dtype([
+                ('normal', '<3f4'), ('v1', '<3f4'), ('v2', '<3f4'), ('v3', '<3f4'), ('attr', '<u2'),
+            ]), count=n_tris)
+            return np.vstack([data['v1'], data['v2'], data['v3']])
+        f.seek(0)
+        pts = []
+        for line in f:
+            s = line.decode('utf-8', errors='ignore').strip()
+            if s.startswith('vertex '):
+                parts = s.split()
+                pts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+        return np.array(pts, dtype=np.float32)
+
+
+def compute_piece_gripper_cmds_from_cad(grasp_heights_m: dict) -> dict[str, int]:
+    """
+    Calcola dal CAD (*.stl) la chiusura della pinza Robotiq Hand-E (0=tutta aperta 50mm, 255=tutta chiusa 0mm)
+    alla quota di presa di ciascun pezzo.
+    """
+    fallback_cmds = {
+        'pawn':   176,  # ~15.5 mm (collare/corpo nella fascia ±8mm)
+        'rook':   183,  # ~14.2 mm
+        'knight': 168,  # ~17.1 mm (asse ganasce Y)
+        'bishop': 165,  # ~17.6 mm
+        'queen':  193,  # ~12.2 mm
+        'king':   188,  # ~13.2 mm
+    }
+    mesh_files = {
+        'pawn':   'pedone_fide.stl',
+        'rook':   'torre_fide.stl',
+        'knight': 'cavallo_fide.stl',
+        'bishop': 'alfiere_fide.stl',
+        'queen':  'regina_fide.stl',
+        'king':   're_fide.stl',
+    }
+    candidate_dirs = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'robot_arms', 'meshes', 'scacchi'),
+        os.path.join(os.getcwd(), 'src', 'robot_arms', 'meshes', 'scacchi'),
+        '/workspace/ChessUr5e/src/robot_arms/meshes/scacchi',
+    ]
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        candidate_dirs.append(os.path.join(get_package_share_directory('robot_arms'), 'meshes', 'scacchi'))
+    except Exception:
+        pass
+
+    meshes_dir = next((d for d in candidate_dirs if os.path.isdir(d)), None)
+    if meshes_dir is None:
+        return fallback_cmds
+
+    cmds = {}
+    for ptype, fname in mesh_files.items():
+        fpath = os.path.join(meshes_dir, fname)
+        if not os.path.exists(fpath):
+            cmds[ptype] = fallback_cmds[ptype]
+            continue
+        try:
+            verts = read_stl_vertices(fpath)
+            gz_mm = grasp_heights_m.get(ptype, 0.030) * 1000.0
+            # Il pedone ha un collo stretto a 24mm (8mm) ma collare/corpo a 15.45mm nella fascia ±8mm dei polpastrelli
+            z_margin = 8.0 if ptype == 'pawn' else 3.0
+            mask = (verts[:, 2] >= gz_mm - z_margin) & (verts[:, 2] <= gz_mm + z_margin)
+            vg = verts[mask] if np.any(mask) else verts
+            dx = float(vg[:, 0].max() - vg[:, 0].min())
+            dy = float(vg[:, 1].max() - vg[:, 1].min())
+            # Le ganasce chiudono lungo l'asse Y del mondo (Yaw=pi/2); il cavallo non è assialsimmetrico
+            width_mm = dy if ptype == 'knight' else max(dx, dy)
+            cmd = int(round(255.0 * (1.0 - width_mm / 50.0)))
+            cmds[ptype] = max(0, min(255, cmd))
+        except Exception:
+            cmds[ptype] = fallback_cmds[ptype]
+    return cmds
 
 
 def urdf_pose_to_kdl_frame(origin):
@@ -100,6 +186,8 @@ class MoveItUCIChessMover(Node):
             'queen':  0.045,
             'king':   0.050,
         }
+        self.piece_gripper_cmds = compute_piece_gripper_cmds_from_cad(self.piece_grasp_heights)
+        self.get_logger().info(f"🤏 Chiusura pinza CAD (0=aperta, 255=chiusa): {self.piece_gripper_cmds}")
 
         # Mappa in tempo reale delle 64 caselle -> nome modello Gazebo e colore
         self.board_state = {}
@@ -418,6 +506,16 @@ class MoveItUCIChessMover(Node):
             return [name_to_pos[j] for j in self.joint_names]
         return None
 
+    @staticmethod
+    def gripper_cmd_to_stroke(cmd_0_255: int) -> float:
+        """Converte comando Robotiq Hand-E [0..255] (0=50mm aperta, 255=0mm chiusa) in corsa singolo jaw [m]."""
+        cmd = max(0, min(255, int(round(cmd_0_255))))
+        return 0.025 * (1.0 - cmd / 255.0)
+
+    def set_gripper_cmd(self, cmd_0_255: int, duration_sec=0.35):
+        stroke_val = self.gripper_cmd_to_stroke(cmd_0_255)
+        self.set_gripper(stroke_val, duration_sec=duration_sec)
+
     def set_gripper(self, stroke_val, duration_sec=0.35):
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ['hande_joint', 'hande_base_to_hande_jaw2_link']
@@ -454,8 +552,8 @@ class MoveItUCIChessMover(Node):
         grasp_offset = self.piece_grasp_heights.get(ptype, 0.025)
         grasp_z = board_z + grasp_offset
 
-        # 1. Apertura pinza e traslazione aerea sopra la casella di partenza
-        self.set_gripper(0.012, duration_sec=0.35)
+        # 1. Apertura pinza (0 = tutta aperta) e traslazione aerea sopra la casella di partenza
+        self.set_gripper_cmd(0, duration_sec=0.35)
         self.get_logger().info(f'   [MoveIt 2] Approccio aereo verticale sopra ({src_x:.3f}, {src_y:.3f}, Z={hover_z*1000:.0f}mm)...')
         target_hover_pose = self.make_vertical_pose(src_x, src_y, hover_z)
         try:
@@ -472,9 +570,10 @@ class MoveItUCIChessMover(Node):
         self.get_logger().info(f'   [MoveIt 2] Discesa cartesiana VERTICALE sul pezzo {piece_name} (Z={grasp_z*1000:.0f}mm)...')
         self.moveit_plan_and_execute_cartesian([self.make_vertical_pose(src_x, src_y, grasp_z)], max_step=0.01, duration_scale=0.6)
 
-        # 3. Chiusura pinza e aggancio pezzo
-        self.get_logger().info(f'   [MoveIt 2] Presa {piece_name}...')
-        self.set_gripper(-0.002, duration_sec=0.35)
+        # 3. Chiusura pinza calibrata dal CAD del pezzo e aggancio
+        close_cmd = self.piece_gripper_cmds.get(ptype, 200)
+        self.get_logger().info(f'   [MoveIt 2] Presa {piece_name} ({ptype}) -> chiusura pinza cmd={close_cmd}/255...')
+        self.set_gripper_cmd(close_cmd, duration_sec=0.35)
         self.piece_z_offset = -grasp_offset
         self.attached_is_black = is_black
         self.attached_piece = piece_name
@@ -501,9 +600,9 @@ class MoveItUCIChessMover(Node):
         self.get_logger().info(f'   [MoveIt 2] Discesa cartesiana VERTICALE di deposito (Z={deposit_z*1000:.0f}mm)...')
         self.moveit_plan_and_execute_cartesian([self.make_vertical_pose(dst_x, dst_y, deposit_z)], max_step=0.01, duration_scale=0.6)
 
-        # 7. Rilascio del pezzo e apertura pinza
+        # 7. Rilascio del pezzo e apertura pinza (0 = tutta aperta)
         self.get_logger().info(f'   [MoveIt 2] Rilascio {piece_name}...')
-        self.set_gripper(0.012, duration_sec=0.35)
+        self.set_gripper_cmd(0, duration_sec=0.35)
         self.attached_piece = None
         if self.set_pose_client.service_is_ready():
             req = SetEntityPose.Request()
