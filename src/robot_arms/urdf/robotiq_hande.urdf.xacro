@@ -10,31 +10,31 @@
     <xacro:property name="upper_limit" value="${gripper_props['robotiq_hande']['limits']['upper_stroke']}" />
     <xacro:property name="max_effort" value="${gripper_props['robotiq_hande']['limits']['max_effort']}" />
 
-    <joint name="${prefix}flange_to_camera_mount" type="fixed">
-      <parent link="${origin}"/>
+    <joint name="${prefix}base_to_camera_mount" type="fixed">
+      <parent link="${prefix}base_link"/>
       <child link="${prefix}camera_mount_link"/>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0 0.031 0.08815" rpy="-1.57079633 0 0"/>
     </joint>
 
     <link name="${prefix}camera_mount_link">
       <inertial>
         <mass value="0.08"/>
-        <origin xyz="0 0.028 0.005" rpy="0 0 0"/>
+        <origin xyz="-0.016 0.008 0.039" rpy="0 0 0"/>
         <inertia ixx="0.0001" ixy="0.0" ixz="0.0" iyy="0.0001" iyz="0.0" izz="0.0001"/>
       </inertial>
       <visual>
-        <origin xyz="0 0 0" rpy="-1.5708 0 0"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="package://robot_arms/meshes/mount/realsenseURflangeSupport.stl" scale="0.001 0.001 0.001"/>
+          <mesh filename="package://robot_arms/meshes/mount2/Robotiq_RealSense_Support.stl" scale="0.001 0.001 0.001"/>
         </geometry>
         <material name="MountGray">
           <color rgba="0.4 0.4 0.4 1.0"/>
         </material>
       </visual>
       <collision>
-        <origin xyz="0 0 0" rpy="-1.5708 0 0"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="package://robot_arms/meshes/mount/realsenseURflangeSupport.stl" scale="0.001 0.001 0.001"/>
+          <mesh filename="package://robot_arms/meshes/mount2/Robotiq_RealSense_Support.stl" scale="0.001 0.001 0.001"/>
         </geometry>
       </collision>
     </link>
@@ -52,13 +52,13 @@
     <joint name="${prefix}camera_mount_to_camera" type="fixed">
       <parent link="${prefix}camera_mount_link"/>
       <child link="${prefix}camera_link"/>
-      <origin xyz="0 0.0575 0.03" rpy="0 0 0"/>
+      <origin xyz="0 -0.020 0.0575" rpy="1.57079633 0 0"/>
     </joint>
 
     <link name="${prefix}camera_link">
       <inertial>
         <mass value="0.072"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <origin xyz="0 0 -0.0125" rpy="0 0 0"/>
         <inertia ixx="0.00005" ixy="0.0" ixz="0.0" iyy="0.00001" iyz="0.0" izz="0.00005"/>
       </inertial>
       <visual>
@@ -68,9 +68,9 @@
         </geometry>
       </visual>
       <collision>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <origin xyz="0 0 -0.0125" rpy="0 0 0"/>
         <geometry>
-          <box size="0.026 0.090 0.025"/>
+          <box size="0.090 0.025 0.025"/>
         </geometry>
       </collision>
     </link>
@@ -78,7 +78,7 @@
     <joint name="${prefix}camera_to_optical" type="fixed">
       <parent link="${prefix}camera_link"/>
       <child link="${prefix}camera_color_optical_frame"/>
-      <origin xyz="0 0 0" rpy="-1.5708 0 -1.5708"/>
+      <origin xyz="0 0 0" rpy="0 0 3.14159265"/>
     </joint>
     <link name="${prefix}camera_color_optical_frame"/>
 
@@ -100,7 +100,7 @@
         <update_rate>15</update_rate>
         <visualize>true</visualize>
         <topic>/camera/image_raw</topic>
-        <pose>0 0.05 0.02 1.5708 -1.1822 1.5708</pose>
+        <pose>0 0 0 -1.57079633 -1.57079633 0</pose>
       </sensor>
     </gazebo>
 

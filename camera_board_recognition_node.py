@@ -90,8 +90,16 @@ class CameraBoardRecognitionNode(Node):
 
         # Configurazione Visione Computerizzata ArUco (DICT_4X4_50, Marker ID 0)
         self.aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
-        self.aruco_params = cv2.aruco.DetectorParameters_create()
+        if hasattr(cv2.aruco, 'DetectorParameters'):
+            self.aruco_params = cv2.aruco.DetectorParameters()
+        else:
+            self.aruco_params = cv2.aruco.DetectorParameters_create()
         self.aruco_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        self.aruco_detector = (
+            cv2.aruco.ArucoDetector(self.aruco_dict, self.aruco_params)
+            if hasattr(cv2.aruco, 'ArucoDetector')
+            else None
+        )
         self.marker_size = 0.05  # Dimensione fisica marker ArUco (5 cm x 5 cm)
         self.camera_hfov = 1.45  # Campo visivo orizzontale RealSense D435
         self.detected_aruco_data = None
@@ -358,7 +366,7 @@ class CameraBoardRecognitionNode(Node):
         """
         try:
             h, w = img.shape[:2]
-            corners, ids, _ = cv2.aruco.detectMarkers(img, self.aruco_dict, parameters=self.aruco_params)
+            corners, ids, _ = self._detect_aruco_markers(img)
             if ids is None or 0 not in ids:
                 return None
 
@@ -369,9 +377,7 @@ class CameraBoardRecognitionNode(Node):
             K = np.array([[fx, 0, w / 2.0], [0, fy, h / 2.0], [0, 0, 1]], dtype=np.float32)
             dist = np.zeros(5, dtype=np.float32)
 
-            rvecs, tvecs, _ = cv2.aruco.estimatePoseSingleMarkers([corners[idx]], self.marker_size, K, dist)
-            rvec = rvecs[0][0]
-            tvec = tvecs[0][0]
+            rvec, tvec = self._estimate_single_marker_pose(corners[idx], K, dist)
 
             # Coordinate 3D esatte dei 4 angoli della scacchiera nella terna ArUco:
             # In ArUco frame:
@@ -583,13 +589,33 @@ class CameraBoardRecognitionNode(Node):
             self.get_logger().warn(f"Errore confronto temporale FEN ({e}), mantengo FEN precedente.")
         return prev_fen, False, ""
 
+    def _detect_aruco_markers(self, img: np.ndarray):
+        if self.aruco_detector is not None:
+            return self.aruco_detector.detectMarkers(img)
+        return cv2.aruco.detectMarkers(img, self.aruco_dict, parameters=self.aruco_params)
+
+    def _estimate_single_marker_pose(self, corner: np.ndarray, K: np.ndarray, dist: np.ndarray):
+        if hasattr(cv2.aruco, 'estimatePoseSingleMarkers'):
+            rvecs, tvecs, _ = cv2.aruco.estimatePoseSingleMarkers([corner], self.marker_size, K, dist)
+            return rvecs[0][0], tvecs[0][0]
+        half = self.marker_size / 2.0
+        obj_pts = np.array([
+            [-half,  half, 0.0],
+            [ half,  half, 0.0],
+            [ half, -half, 0.0],
+            [-half, -half, 0.0],
+        ], dtype=np.float32)
+        img_pts = corner.reshape(-1, 2).astype(np.float32)
+        _, rvec, tvec = cv2.solvePnP(obj_pts, img_pts, K, dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        return rvec.reshape(3), tvec.reshape(3)
+
     def detect_and_process_aruco(self, annotated_img: np.ndarray, w: int, h: int):
         """
         Rileva visivamente il marker ArUco ID 0 nel fotogramma della telecamera,
         stima la posa 3D relativa e calcola la posa assoluta della scacchiera e del marker
         senza alcuna interrogazione al simulatore Gazebo.
         """
-        corners, ids, rejected = cv2.aruco.detectMarkers(annotated_img, self.aruco_dict, parameters=self.aruco_params)
+        corners, ids, rejected = self._detect_aruco_markers(annotated_img)
 
         if ids is not None and 0 in ids:
             idx = list(ids.flatten()).index(0)
@@ -602,9 +628,7 @@ class CameraBoardRecognitionNode(Node):
             K = np.array([[fx, 0, cx_p], [0, fy, cy_p], [0, 0, 1]], dtype=np.float32)
             dist = np.zeros(5, dtype=np.float32)
 
-            rvecs, tvecs, _ = cv2.aruco.estimatePoseSingleMarkers([corners[idx]], self.marker_size, K, dist)
-            rvec = rvecs[0][0]
-            tvec = tvecs[0][0]
+            rvec, tvec = self._estimate_single_marker_pose(corners[idx], K, dist)
 
             # Disegna marker ed assi 3D (RGB) sul frame
             cv2.aruco.drawDetectedMarkers(annotated_img, corners, ids)
@@ -626,9 +650,9 @@ class CameraBoardRecognitionNode(Node):
             R_link = st.Rotation.from_quat(q_link).as_matrix()
 
             # Offset fisico del sensore Gazebo montato su hande_camera_link:
-            # <pose>0 0.05 0.02 1.5708 -1.1822 1.5708</pose>
-            t_sensor_in_link = np.array([0.0, 0.05, 0.02])
-            R_sensor_in_link = st.Rotation.from_euler('xyz', [1.5708, -1.1822, 1.5708]).as_matrix()
+            # <pose>0 0 0 -1.57079633 -1.57079633 0</pose>
+            t_sensor_in_link = np.array([0.0, 0.0, 0.0])
+            R_sensor_in_link = st.Rotation.from_euler('xyz', [-1.57079633, -1.57079633, 0.0]).as_matrix()
 
             # Matrice di passaggio da terna sensore Gazebo (X fwd, Y left, Z up) a OpenCV (X right, Y down, Z fwd)
             R_opt_from_gz = np.array([

@@ -9,8 +9,42 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTAINER_NAME="chess_ur5e_sim"
 IMAGE_NAME="ros2-jazzy-gazebo"
 
+ELO=2000
+SPEED=1.0
+
+while getopts "d:v:h" opt; do
+    case "$opt" in
+        d) ELO="$OPTARG" ;;
+        v) SPEED="$OPTARG" ;;
+        h)
+            echo "Uso: $0 [-d <elo>] [-v <velocita>]"
+            echo "  -d <elo>       Punteggio Elo Stockfish (default: 2000, range Stockfish: 1320-3190)"
+            echo "  -v <velocita>  Percentuale velocità robot da 0.1 a 1.0 (default: 1.0)"
+            exit 0
+            ;;
+        *)
+            echo "Uso: $0 [-d <elo>] [-v <velocita>]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if ! [[ "$ELO" =~ ^[0-9]+$ ]]; then
+    echo "⚠️ Valore -d (Elo) non valido: '$ELO'. Deve essere un intero (es. 1500)." >&2
+    exit 1
+fi
+
+if ! python3 -c "v = float('$SPEED'); assert 0.1 <= v <= 1.0" 2>/dev/null; then
+    echo "⚠️ Valore -v (velocità) non valido: '$SPEED'. Deve essere un numero tra 0.1 e 1.0." >&2
+    exit 1
+fi
+
+export ROBOT_SPEED_SCALE="$SPEED"
+echo "$SPEED" > "$PROJECT_DIR/.sim_speed_scale"
+
 echo "================================================================="
 echo "♟️   AVVIO SIMULAZIONE SCACCHI UR5e (Gazebo Sim + MoveIt 2)   ♟️"
+echo "    Stockfish Elo: $ELO | Velocità robot: ${SPEED}x"
 echo "================================================================="
 
 # 1. Abilita accesso grafico al server X11
@@ -39,7 +73,7 @@ fi
 # 3. Lancio di Gazebo + MoveIt 2 in background all'interno del container
 echo "🚀 Avvio Gazebo Sim, robot UR5e, controller e MoveIt 2..."
 docker exec -d -e DISPLAY="${DISPLAY:-:0}" "$CONTAINER_NAME" bash -c \
-    "source /opt/ros/jazzy/setup.bash && source install/setup.bash && ros2 launch robot_arms ur5e_moveit_gazebo.launch.py > /tmp/sim_launch.log 2>&1"
+    "source /opt/ros/jazzy/setup.bash && source install/setup.bash && ros2 launch robot_arms ur5e_moveit_gazebo.launch.py elo:=${ELO} > /tmp/sim_launch.log 2>&1"
 
 # 4. Attesa inizializzazione controller
 echo -n "⏳ Attesa attivazione controller ROS 2 (arm_controller, gripper_controller)..."

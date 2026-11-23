@@ -8,6 +8,39 @@ set -e
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROS_VERSION="${ROS_DISTRO:-jazzy}"
 
+ELO=2000
+SPEED=1.0
+
+while getopts "d:v:h" opt; do
+    case "$opt" in
+        d) ELO="$OPTARG" ;;
+        v) SPEED="$OPTARG" ;;
+        h)
+            echo "Uso: $0 [-d <elo>] [-v <velocita>]"
+            echo "  -d <elo>       Punteggio Elo Stockfish (default: 2000, range Stockfish: 1320-3190)"
+            echo "  -v <velocita>  Percentuale velocità robot da 0.1 a 1.0 (default: 1.0)"
+            exit 0
+            ;;
+        *)
+            echo "Uso: $0 [-d <elo>] [-v <velocita>]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if ! [[ "$ELO" =~ ^[0-9]+$ ]]; then
+    echo "⚠️ Valore -d (Elo) non valido: '$ELO'. Deve essere un intero (es. 1500)." >&2
+    exit 1
+fi
+
+if ! python3 -c "v = float('$SPEED'); assert 0.1 <= v <= 1.0" 2>/dev/null; then
+    echo "⚠️ Valore -v (velocità) non valido: '$SPEED'. Deve essere un numero tra 0.1 e 1.0." >&2
+    exit 1
+fi
+
+export ROBOT_SPEED_SCALE="$SPEED"
+echo "$SPEED" > "$PROJECT_DIR/.sim_speed_scale"
+
 if [ ! -d "/opt/ros/$ROS_VERSION" ]; then
     if [ -d "/opt/ros/humble" ]; then
         ROS_VERSION="humble"
@@ -16,7 +49,23 @@ fi
 
 echo "================================================================="
 echo "♟️   AVVIO SIMULAZIONE SCACCHI UR5e (NATIVO - SENZA DOCKER)   ♟️"
+echo "    Stockfish Elo: $ELO | Velocità robot: ${SPEED}x"
 echo "================================================================="
+
+# 1. Pulizia eventuali processi residui e configurazione X11
+echo "🧹 Pulizia eventuali sessioni precedenti..."
+pkill -f "ur5e_moveit_gazebo.launch.py" > /dev/null 2>&1 || true
+pkill -f "gz sim" > /dev/null 2>&1 || true
+pkill -f "move_group" > /dev/null 2>&1 || true
+pkill -f "camera_board_recognition_node.py" > /dev/null 2>&1 || true
+pkill -f "stockfish_node.py" > /dev/null 2>&1 || true
+pkill -f "parameter_bridge" > /dev/null 2>&1 || true
+pkill -f "robot_state_publisher" > /dev/null 2>&1 || true
+pkill -f "rqt_image_view" > /dev/null 2>&1 || true
+sleep 1
+
+export DISPLAY="${DISPLAY:-:0}"
+rm -f "$PROJECT_DIR/detected_chessboard_pose.json"
 
 source "/opt/ros/${ROS_VERSION}/setup.bash"
 source "$PROJECT_DIR/install/setup.bash"
@@ -24,12 +73,14 @@ source "$PROJECT_DIR/install/setup.bash"
 # Export percorso risorse Gazebo
 export GZ_SIM_RESOURCE_PATH="${GZ_SIM_RESOURCE_PATH}:$PROJECT_DIR/src:$PROJECT_DIR/install/share"
 
+# 2. Lancio di Gazebo + MoveIt 2 in background
 echo "🚀 Avvio Gazebo Sim, robot UR5e, controller e MoveIt 2..."
-ros2 launch robot_arms ur5e_moveit_gazebo.launch.py > /tmp/sim_launch_native.log 2>&1 &
+ros2 launch robot_arms ur5e_moveit_gazebo.launch.py elo:="${ELO}" > /tmp/sim_launch_native.log 2>&1 &
 LAUNCH_PID=$!
 
-echo "⏳ Attesa attivazione controller ROS 2..."
-TIMEOUT=35
+# 3. Attesa inizializzazione controller
+echo -n "⏳ Attesa attivazione controller ROS 2 (arm_controller, gripper_controller)..."
+TIMEOUT=40
 ELAPSED=0
 READY=false
 
@@ -48,20 +99,28 @@ done
 echo ""
 
 if [ "$READY" = false ]; then
-    echo "⚠️ Timeout attesa controller. Controlla il log: /tmp/sim_launch_native.log"
+    echo "⚠️ Timeout durante l'attesa dei controller. Controlla il log: /tmp/sim_launch_native.log"
     exit 1
 fi
 
 echo "✅ Gazebo e MoveIt 2 pronti!"
-echo "♟️  Schieramento dei 32 pezzi sulle caselle..."
+
+# 4. Schieramento di tutti i 32 pezzi sulla scacchiera
+echo "♟️  Schieramento dei 32 pezzi sulle caselle (spawn_all.py)..."
 python3 "$PROJECT_DIR/spawn_all.py"
 
 echo ""
 echo "================================================================="
-echo "🎉 SIMULAZIONE NATIVA AVVIATA!"
+echo "🎉 SIMULAZIONE NATIVA PRONTA E OPERATIVA A SCHERMO!"
 echo "================================================================="
-echo "Per giocare la partita con Stockfish:"
-echo "   ./send_move_native.sh"
+echo "Puoi inviare le mosse usando:"
+echo "  • Mossa singola:     ./send_move_native.sh e2e4"
+echo "  • Sequenza:          ./send_move_native.sh \"e2e4 e7e5 g1f3\""
+echo "  • Console comandi:   ./send_move_native.sh"
+echo ""
 echo "Per monitorare il FEN in un'altra shell:"
-echo "   ros2 topic echo /chessboard/detected_fen"
+echo "  ros2 topic echo /chessboard/detected_fen"
 echo "================================================================="
+
+# 5. Avvia direttamente l'interfaccia di gioco senza argomenti
+exec "$PROJECT_DIR/send_move_native.sh"

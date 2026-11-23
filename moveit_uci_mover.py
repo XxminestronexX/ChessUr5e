@@ -15,6 +15,7 @@ Uso:
   2) Modalità interattiva (inserisci mosse UCI una dopo l'altra):
      python3 moveit_uci_mover.py
 """
+import os
 import sys
 import time
 import math
@@ -112,6 +113,11 @@ class MoveItUCIChessMover(Node):
         # Stato aggancio pezzo (Grasp Attachment)
         self.attached_piece = None
         self.attached_is_black = False
+
+        # Fattore velocità robot (0.1 - 1.0, default 1.0)
+        self.speed_scale = self._load_speed_scale()
+        self.get_logger().info(f"⚡ Velocità robot configurata: {self.speed_scale * 100:.0f}% (v={self.speed_scale:.2f})")
+
         self.piece_z_offset = -0.024
 
         # Memoria dell'ultima terna ArUco validata: (ax, ay, az, ar_yaw)
@@ -136,6 +142,28 @@ class MoveItUCIChessMover(Node):
         self.camera_client = self.create_client(Trigger, '/chessboard_camera/snapshot_and_recognize')
         self.aruco_only_client = self.create_client(Trigger, '/chessboard_camera/detect_aruco_only')
         self.stockfish_client = self.create_client(Trigger, '/stockfish/compute_best_move')
+
+    @staticmethod
+    def _load_speed_scale() -> float:
+        raw_val = os.environ.get('ROBOT_SPEED_SCALE')
+        if raw_val is None:
+            for candidate in (
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), '.sim_speed_scale'),
+                os.path.join(os.getcwd(), '.sim_speed_scale'),
+                '/workspace/ChessUr5e/.sim_speed_scale',
+            ):
+                if os.path.exists(candidate):
+                    try:
+                        with open(candidate, 'r') as f:
+                            raw_val = f.read().strip()
+                        break
+                    except Exception:
+                        pass
+        try:
+            val = float(raw_val) if raw_val is not None else 1.0
+        except ValueError:
+            val = 1.0
+        return max(0.1, min(1.0, val))
 
     def build_fk_chain(self):
         urdf_str = subprocess.check_output(
@@ -305,8 +333,9 @@ class MoveItUCIChessMover(Node):
         if len(pts) > 1:
             pts = pts[1:]
         n_pts = len(pts)
+        effective_duration = duration_scale / self.speed_scale
         for idx, pt in enumerate(pts):
-            t = duration_scale * (idx + 1) / n_pts
+            t = effective_duration * (idx + 1) / n_pts
             sec = int(t)
             nanosec = int((t - sec) * 1e9)
             pt.time_from_start = Duration(sec=sec, nanosec=nanosec)
@@ -347,8 +376,8 @@ class MoveItUCIChessMover(Node):
         goal.request.group_name = 'ur_manipulator'
         goal.request.num_planning_attempts = 5
         goal.request.allowed_planning_time = 2.0
-        goal.request.max_velocity_scaling_factor = 0.5
-        goal.request.max_acceleration_scaling_factor = 0.5
+        goal.request.max_velocity_scaling_factor = 0.5 * self.speed_scale
+        goal.request.max_acceleration_scaling_factor = 0.5 * self.speed_scale
 
         c = Constraints()
         for j_name, j_val in zip(self.joint_names, q_target):
@@ -393,10 +422,11 @@ class MoveItUCIChessMover(Node):
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ['hande_joint', 'hande_base_to_hande_jaw2_link']
 
+        effective_duration = duration_sec / self.speed_scale
         pt = JointTrajectoryPoint()
         pt.positions = [float(stroke_val), float(stroke_val)]
-        sec = int(duration_sec)
-        nanosec = int((duration_sec - sec) * 1e9)
+        sec = int(effective_duration)
+        nanosec = int((effective_duration - sec) * 1e9)
         pt.time_from_start = Duration(sec=sec, nanosec=nanosec)
         goal.trajectory.points.append(pt)
 
@@ -1017,10 +1047,26 @@ class MoveItUCIChessMover(Node):
 
     def wait_ready(self):
         self.get_logger().info('⏳ Connessione a Gazebo (/joint_states) e a MoveIt 2 (/compute_cartesian_path)...')
+        t0 = time.monotonic()
+        last_warn = t0
         while rclpy.ok() and (self.current_js_msg is None or self.get_clock().now().nanoseconds == 0):
             rclpy.spin_once(self, timeout_sec=0.1)
-        self.cartesian_client.wait_for_service(timeout_sec=10.0)
-        self.exec_client.wait_for_server(timeout_sec=10.0)
+            now = time.monotonic()
+            if now - last_warn >= 5.0:
+                last_warn = now
+                missing = []
+                if self.current_js_msg is None:
+                    missing.append('/joint_states')
+                if self.get_clock().now().nanoseconds == 0:
+                    missing.append('/clock')
+                self.get_logger().warn(f"⏳ Ancora in attesa di: {', '.join(missing)} (controlla che Gazebo non sia in pausa)")
+            if now - t0 >= 30.0:
+                self.get_logger().error("⚠️ Timeout attesa /joint_states e /clock dopo 30s! Controlla /tmp/sim_launch_native.log")
+                break
+        if not self.cartesian_client.wait_for_service(timeout_sec=10.0):
+            self.get_logger().warn("⚠️ Servizio /compute_cartesian_path non ancora disponibile.")
+        if not self.exec_client.wait_for_server(timeout_sec=10.0):
+            self.get_logger().warn("⚠️ Action /execute_trajectory non ancora disponibile.")
         self.get_logger().info('✅ MoveIt 2 e Gazebo pronti!')
 
 
@@ -1149,6 +1195,16 @@ def main(args=None):
                         except Exception as e:
                             node.get_logger().error(f"Errore durante l'esecuzione della mossa '{m}': {e}")
                             break
+
+                    if node.game_board.turn == chess.WHITE:
+                        continue
+
+                    try:
+                        wait_enter = input("\n👉 Mossa eseguita. Premi [INVIO] per far giocare Stockfish (o 'stop' per uscire): ").strip()
+                    except EOFError:
+                        break
+                    if wait_enter.lower() in ('q', 'quit', 'exit', 'stop'):
+                        break
 
                 # ORA È IL TURNO DEL ROBOT (NERO - STOCKFISH 16)
                 print("\n🤖 [TURNO ROBOT - NERO]: Stockfish 16 sta analizzando il FEN e calcolando la contromossa...")

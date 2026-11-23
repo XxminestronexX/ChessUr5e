@@ -1,11 +1,12 @@
 import os
 import yaml
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, AppendEnvironmentVariable
+from launch.actions import IncludeLaunchDescription, AppendEnvironmentVariable, DeclareLaunchArgument
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
-from launch.substitutions import Command
+from launch.substitutions import Command, LaunchConfiguration
 
 
 def load_yaml(file_path):
@@ -19,6 +20,13 @@ def load_file(file_path):
 
 
 def generate_launch_description():
+    declare_elo_arg = DeclareLaunchArgument(
+        'elo',
+        default_value='2000',
+        description='Stockfish UCI Elo rating (1320 - 3190)'
+    )
+    elo_config = LaunchConfiguration('elo')
+
     package_name = 'robot_arms'
     pkg_share = FindPackageShare(package=package_name).find(package_name)
 
@@ -170,10 +178,14 @@ def generate_launch_description():
         package='robot_arms',
         executable='stockfish_node.py',
         output='screen',
-        parameters=[{'use_sim_time': True}],
+        parameters=[
+            {'use_sim_time': True},
+            {'elo': ParameterValue(elo_config, value_type=int)},
+        ],
     )
 
     launch_nodes = [
+        declare_elo_arg,
         set_env_src,
         set_env_install,
         gazebo,

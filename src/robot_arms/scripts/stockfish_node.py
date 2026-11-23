@@ -45,16 +45,19 @@ class StockfishNode(Node):
 
         # Parametri configurabili
         self.declare_parameter('stockfish_path', find_stockfish_binary())
-        self.declare_parameter('skill_level', 10)  # da 0 (principiante) a 20 (Grandmaster)
+        self.declare_parameter('elo', 2000)          # punteggio Elo UCI (1320 - 3190)
         self.declare_parameter('move_time_sec', 1.0) # tempo di calcolo in secondi
         self.declare_parameter('robot_color', 'black') # il robot muove per il Nero
 
         self.stockfish_path = self.get_parameter('stockfish_path').get_parameter_value().string_value
-        self.skill_level = self.get_parameter('skill_level').get_parameter_value().integer_value
+        raw_elo = self.get_parameter('elo').get_parameter_value().integer_value
+        self.elo = max(1320, min(3190, raw_elo))
+        if raw_elo != self.elo:
+            self.get_logger().warn(f"⚠️ Elo richiesto ({raw_elo}) fuori range Stockfish [1320..3190], impostato a {self.elo}.")
         self.move_time = self.get_parameter('move_time_sec').get_parameter_value().double_value
         self.robot_color = self.get_parameter('robot_color').get_parameter_value().string_value
 
-        self.get_logger().info(f"♟️ Eseguibile Stockfish: {self.stockfish_path} (Skill Level: {self.skill_level}, Robot Color: {self.robot_color})")
+        self.get_logger().info(f"♟️ Eseguibile Stockfish: {self.stockfish_path} (Elo: {self.elo}, Robot Color: {self.robot_color})")
 
         # Inizializzazione motore UCI
         self.engine = None
@@ -84,8 +87,11 @@ class StockfishNode(Node):
     def init_engine(self):
         try:
             self.engine = chess.engine.SimpleEngine.popen_uci(self.stockfish_path)
-            self.engine.configure({"Skill Level": self.skill_level})
-            self.get_logger().info("🚀 Motore Stockfish 16 connesso con successo!")
+            self.engine.configure({
+                "UCI_LimitStrength": True,
+                "UCI_Elo": self.elo,
+            })
+            self.get_logger().info(f"🚀 Motore Stockfish 16 connesso con successo! (UCI_LimitStrength=True, UCI_Elo={self.elo})")
         except Exception as e:
             self.get_logger().error(f"Errore avvio motore Stockfish ({self.stockfish_path}): {e}")
 
