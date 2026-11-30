@@ -231,7 +231,7 @@ ros2 run robot_arms workspace_visualizer.py
   - **Usato da**: `moveit_uci_mover.py`.
 - **[`vision_utils.py`](file:///home/dav/braccio_ws/src/robot_arms/robot_arms/vision_utils.py)** (222 righe)
   - **Scopo**: Pipeline di elaborazione immagine e riconciliazione FEN.
-  - **Simboli chiave**: `ros_image_to_cv2()`, `make_camera_matrix()`, `detect_aruco_markers()`, `estimate_single_marker_pose()`, `rectify_board_image()` (warp 644×644 + CLAHE LAB), `extract_visual_occupancy()` (deviazione standard centrale 30×30 px per casella, soglia `std > 8.0`), `FenReconciler` (matching a 3 stadi per mosse robot e mosse fatte a mano: occupazione fisica, similarità ChessQueries `best_sim > prev_sim`, recovery turno opposto).
+  - **Simboli chiave**: `ros_image_to_cv2()`, `make_camera_matrix()`, `detect_aruco_markers()`, `estimate_single_marker_pose()`, `rectify_board_image()` (warp 644×644 ruotato 180° in prospettiva White-at-bottom + CLAHE LAB), `extract_visual_occupancy()` (`margin = 0.0`, deviazione standard centrale 30×30 px per casella, soglia `std > 8.0`), `FenReconciler` (matching a 3 stadi per mosse robot e mosse fatte a mano: occupazione fisica con tie-breaker ChessQueries, similarità `best_sim > prev_sim`, recovery turno opposto).
   - **Usato da**: `camera_board_recognition_node.py`.
 
 ---

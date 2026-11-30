@@ -180,29 +180,20 @@ class CameraBoardRecognitionNode(Node):
             self.get_logger().error(f"Errore scrittura {self.detected_pose_file}: {e}")
 
     def _acquire_frame(self, timeout_sec: float = 3.0) -> Optional[np.ndarray]:
-        t0 = time.monotonic()
-        while (time.monotonic() - t0) < timeout_sec:
+        t_req = time.monotonic()
+        while (time.monotonic() - t_req) < min(timeout_sec, 1.5):
             with self._img_lock:
-                if self.latest_cv_image is not None:
-                    break
-            time.sleep(0.05)
+                if self.latest_cv_image is not None and self.latest_image_time > t_req:
+                    return self.latest_cv_image.copy()
+            time.sleep(0.03)
 
         with self._img_lock:
-            if self.latest_cv_image is None:
-                return None
-            age = time.monotonic() - self.latest_image_time
-            prev_time = self.latest_image_time
-            img = self.latest_cv_image.copy()
-
-        if age > 3.0:
-            self.get_logger().warn(f"⚠️ Fotogramma telecamera obsoleto ({age:.1f}s > 3.0s), attendo aggiornamento...")
-            t_wait = time.monotonic()
-            while (time.monotonic() - t_wait) < 1.5:
-                with self._img_lock:
-                    if self.latest_image_time > prev_time and self.latest_cv_image is not None:
-                        return self.latest_cv_image.copy()
-                time.sleep(0.05)
-        return img
+            if self.latest_cv_image is not None:
+                age = time.monotonic() - self.latest_image_time
+                if age > 3.0:
+                    self.get_logger().warn(f"⚠️ Fotogramma telecamera obsoleto ({age:.1f}s > 3.0s), uso ultimo disponibile.")
+                return self.latest_cv_image.copy()
+        return None
 
     def game_turn_callback(self, msg: String) -> None:
         try:
@@ -346,9 +337,11 @@ class CameraBoardRecognitionNode(Node):
         corners, ids, _ = detect_aruco_markers(annotated_img, self.aruco_detector, self.aruco_dict, self.aruco_params)
         if ids is None or 0 not in ids:
             self.get_logger().warn("⚠️ [Visione ArUco] Marker ID 0 non rilevato nel fotogramma.")
-            if self.detected_aruco_data is not None:
+            if self.detected_aruco_data is None:
+                self.detected_aruco_data = {"detected": False}
+            else:
                 self.detected_aruco_data["detected"] = False
-                self._write_pose_json()
+            self._write_pose_json()
             return None
 
         idx = list(ids.flatten()).index(0)

@@ -709,6 +709,7 @@ def main(args=None):
 
             if not user_input:
                 print("\n📸 [Ispezione Visiva] Rilevamento mossa umano dalla telecamera...")
+                node.canonical_fen_pub.publish(String(data=node.state.game_board.fen()))
                 ok, det_move, _ = node.move_to_inspection_and_align()
                 if not ok or not det_move:
                     print("⚠️ [Visione Camera] Nessuna mossa rilevata! Riprova premendo [INVIO].")

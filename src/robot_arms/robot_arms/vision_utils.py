@@ -84,7 +84,8 @@ def rectify_board_image(
 
     dst_pts = np.array([[0, 0], [644, 0], [644, 644], [0, 644]], dtype=np.float32)
     M = cv2.getPerspectiveTransform(src_pts, dst_pts)
-    warped = cv2.warpPerspective(img, M, (644, 644))
+    # board_corners_3d maps [h1, a1, a8, h8]; rotate 180 deg to standard White-at-bottom [a8, h8, h1, a1]
+    warped = cv2.rotate(cv2.warpPerspective(img, M, (644, 644)), cv2.ROTATE_180)
 
     lab = cv2.cvtColor(warped, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
@@ -101,7 +102,7 @@ def extract_visual_occupancy(rectified_img: Optional[np.ndarray]) -> Optional[Di
     if rectified_img is None or rectified_img.shape[0] < 644 or rectified_img.shape[1] < 644:
         return None
     gray = cv2.cvtColor(rectified_img, cv2.COLOR_BGR2GRAY)
-    margin = 47.0
+    margin = 0.0
     sq_px = (644.0 - 2.0 * margin) / 8.0
     occupancy: Dict[int, bool] = {}
     for row_top in range(8):
@@ -152,17 +153,15 @@ class FenReconciler:
 
         prev_occ = self.confirmed_occupancy if self.confirmed_occupancy is not None else self._board_occupancy(b_prev)
 
-        if visual_occupancy is not None and prev_occ == visual_occupancy:
-            return prev_fen, ""
-
-        # Level 1: physical occupancy matching against legal moves
-        if visual_occupancy is not None:
+        # Level 1: physical occupancy matching against legal moves (with ChessQueries similarity tie-breaker)
+        if visual_occupancy is not None and prev_occ != visual_occupancy:
             dep_squares = [sq for sq in chess.SQUARES if prev_occ[sq] and not visual_occupancy[sq]]
             arr_squares = [sq for sq in chess.SQUARES if not prev_occ[sq] and visual_occupancy[sq]]
 
             best_occ_board = None
             best_occ_move = None
             best_occ_score = -1
+            best_occ_sim = -1
 
             for move in b_prev.legal_moves:
                 b_test = b_prev.copy()
@@ -172,14 +171,16 @@ class FenReconciler:
                     score += 3
                 if move.to_square in arr_squares:
                     score += 3
-                if score > best_occ_score:
+                sim = self._board_similarity(b_test, b_det)
+                if score > best_occ_score or (score == best_occ_score and sim > best_occ_sim):
                     best_occ_score = score
+                    best_occ_sim = sim
                     best_occ_board = b_test
                     best_occ_move = move
 
             if best_occ_board is not None and best_occ_score >= 60:
                 if logger:
-                    logger.info(f"[Vision Occupancy] Legal move '{best_occ_move.uci()}' (score {best_occ_score}/70)")
+                    logger.info(f"[Vision Occupancy] Legal move '{best_occ_move.uci()}' (score {best_occ_score}/70, sim {best_occ_sim}/128)")
                 self.confirmed_occupancy = self._board_occupancy(best_occ_board)
                 return best_occ_board.fen(), best_occ_move.uci()
 
