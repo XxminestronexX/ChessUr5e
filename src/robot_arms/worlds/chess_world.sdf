@@ -76,5 +76,57 @@
       </link>
     </model>
 
+    <model name="capture_box">
+      <static>true</static>
+      <pose>-0.23 -0.22 1.05 0 0 0</pose>
+      <link name="link">
+        <collision name="bottom_col">
+          <pose>0 0 -0.0475 0 0 0</pose>
+          <geometry><box><size>0.10 0.10 0.005</size></box></geometry>
+        </collision>
+        <visual name="bottom_vis">
+          <pose>0 0 -0.0475 0 0 0</pose>
+          <geometry><box><size>0.10 0.10 0.005</size></box></geometry>
+          <material><ambient>0.45 0.22 0.10 1</ambient><diffuse>0.55 0.27 0.12 1</diffuse></material>
+        </visual>
+        <collision name="wall_px_col">
+          <pose>0.0475 0 0 0 0 0</pose>
+          <geometry><box><size>0.005 0.10 0.10</size></box></geometry>
+        </collision>
+        <visual name="wall_px_vis">
+          <pose>0.0475 0 0 0 0 0</pose>
+          <geometry><box><size>0.005 0.10 0.10</size></box></geometry>
+          <material><ambient>0.45 0.22 0.10 1</ambient><diffuse>0.55 0.27 0.12 1</diffuse></material>
+        </visual>
+        <collision name="wall_nx_col">
+          <pose>-0.0475 0 0 0 0 0</pose>
+          <geometry><box><size>0.005 0.10 0.10</size></box></geometry>
+        </collision>
+        <visual name="wall_nx_vis">
+          <pose>-0.0475 0 0 0 0 0</pose>
+          <geometry><box><size>0.005 0.10 0.10</size></box></geometry>
+          <material><ambient>0.45 0.22 0.10 1</ambient><diffuse>0.55 0.27 0.12 1</diffuse></material>
+        </visual>
+        <collision name="wall_py_col">
+          <pose>0 0.0475 0 0 0 0</pose>
+          <geometry><box><size>0.09 0.005 0.10</size></box></geometry>
+        </collision>
+        <visual name="wall_py_vis">
+          <pose>0 0.0475 0 0 0 0</pose>
+          <geometry><box><size>0.09 0.005 0.10</size></box></geometry>
+          <material><ambient>0.45 0.22 0.10 1</ambient><diffuse>0.55 0.27 0.12 1</diffuse></material>
+        </visual>
+        <collision name="wall_ny_col">
+          <pose>0 -0.0475 0 0 0 0</pose>
+          <geometry><box><size>0.09 0.005 0.10</size></box></geometry>
+        </collision>
+        <visual name="wall_ny_vis">
+          <pose>0 -0.0475 0 0 0 0</pose>
+          <geometry><box><size>0.09 0.005 0.10</size></box></geometry>
+          <material><ambient>0.45 0.22 0.10 1</ambient><diffuse>0.55 0.27 0.12 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
   </world>
 </sdf>

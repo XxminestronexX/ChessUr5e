@@ -1,34 +1,25 @@
 #!/usr/bin/env python3
 import math
-import subprocess
+
 import numpy as np
 import PyKDL
-
 import rclpy
+import sensor_msgs_py.point_cloud2 as pc2
+from geometry_msgs.msg import Point
+from interactive_markers.interactive_marker_server import InteractiveMarkerServer
 from rclpy.node import Node
-from sensor_msgs.msg import PointCloud2, PointField, JointState
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState, PointCloud2, PointField
 from std_msgs.msg import Header
 from visualization_msgs.msg import (
-    Marker,
-    MarkerArray,
     InteractiveMarker,
     InteractiveMarkerControl,
     InteractiveMarkerFeedback,
+    Marker,
+    MarkerArray,
 )
-from interactive_markers.interactive_marker_server import InteractiveMarkerServer
-import sensor_msgs_py.point_cloud2 as pc2
-from urdf_parser_py.urdf import URDF
 
-
-def urdf_pose_to_kdl_frame(origin):
-    if origin is None:
-        return PyKDL.Frame()
-    xyz = origin.xyz if origin.xyz else [0.0, 0.0, 0.0]
-    rpy = origin.rpy if origin.rpy else [0.0, 0.0, 0.0]
-    return PyKDL.Frame(
-        PyKDL.Rotation.RPY(rpy[0], rpy[1], rpy[2]),
-        PyKDL.Vector(xyz[0], xyz[1], xyz[2])
-    )
+from robot_arms.kinematics_utils import build_kdl_chain, make_vertical_orientation
 
 
 class RobotWorkspaceVisualizer(Node):
@@ -36,28 +27,36 @@ class RobotWorkspaceVisualizer(Node):
         super().__init__('robot_workspace_visualizer')
         self.get_logger().info('Inizializzazione Workspace Visualizer UR5e (Modalità Pick & Place Verticale)...')
 
-        # Coordinate ottimali scacchiera su tavolo (Z = 0.0 m)
         self.board_cx = -0.58
         self.board_cy = -0.22
         self.table_surface_z = 0.0
         self.sq_size = 0.057
 
-        # Costruzione catena cinematica esatta da Xacro/URDF (fino al TCP delle dita a +0.22m da tool0)
-        self.build_kinematic_chain()
+        self.chain, self.joint_names = build_kdl_chain(
+            base_link='world', tip_link='tool0', tcp_z_offset=0.22
+        )
+        self.num_joints = len(self.joint_names)
+        self.q_min = np.array(
+            [-math.pi if 'elbow' in j else -2.0 * math.pi for j in self.joint_names],
+            dtype=float,
+        )
+        self.q_max = -self.q_min
+        self.q_min_kdl = PyKDL.JntArray(self.num_joints)
+        self.q_max_kdl = PyKDL.JntArray(self.num_joints)
+        for i in range(self.num_joints):
+            self.q_min_kdl[i] = float(self.q_min[i])
+            self.q_max_kdl[i] = float(self.q_max[i])
 
-        # Inizializzazione solver KDL esatti con limiti di giunto (NR_JL)
         self.fk_solver = PyKDL.ChainFkSolverPos_recursive(self.chain)
         self.ik_vel_solver = PyKDL.ChainIkSolverVel_pinv(self.chain)
         self.ik_solver = PyKDL.ChainIkSolverPos_NR_JL(
             self.chain, self.q_min_kdl, self.q_max_kdl,
-            self.fk_solver, self.ik_vel_solver, 300, 1e-4
+            self.fk_solver, self.ik_vel_solver, 300, 1e-4,
         )
 
-        # Orientamento di presa perfettamente VERTICALE:
-        # Asse Z del TCP parallelo e opposto all'asse Z del pezzo (Roll=pi, Pitch=0, Yaw=pi/2)
-        self.vert_rot = PyKDL.Rotation.RPY(math.pi, 0.0, math.pi / 2.0)
+        q_vert = make_vertical_orientation(math.pi)
+        self.vert_rot = PyKDL.Rotation.Quaternion(q_vert.x, q_vert.y, q_vert.z, q_vert.w)
 
-        # Posa iniziale: pinza perfettamente verticale sopra il centro della scacchiera (-0.58, -0.22, 0.22)
         self.current_q = [0.335, 0.771, -2.282, -0.377, 2.302, 1.113]
         self.seeds = [
             [0.335, 0.771, -2.282, -0.377, 2.302, 1.113],
@@ -67,91 +66,32 @@ class RobotWorkspaceVisualizer(Node):
             [-0.15, -1.14, -1.47, 2.93, -2.14, 1.81],
             [0.8, -2.0, 2.0, 1.5, -2.5, -1.4],
         ]
+        self.dynamic_seeds = []
 
-        # Publisher
-        self.cloud_pub = self.create_publisher(PointCloud2, '/robot_workspace/pointcloud', 1)
-        self.marker_pub = self.create_publisher(MarkerArray, '/robot_workspace/markers', 1)
+        static_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        self.cloud_pub = self.create_publisher(PointCloud2, '/robot_workspace/pointcloud', static_qos)
+        self.marker_pub = self.create_publisher(MarkerArray, '/robot_workspace/markers', static_qos)
         self.joint_state_pub = self.create_publisher(JointState, '/joint_states', 10)
 
-        # Precomputazione nuvola di punti del Workspace 3D
         self.get_logger().info('Generazione del volume 3D di raggiungibilità (PointCloud)...')
         self.workspace_cloud_msg = self.generate_workspace_cloud(num_samples=35000)
 
-        # Verifica rigorosa Pick & Place verticale su tutte le 64 caselle
         self.get_logger().info(
             f'Verifica IK Pick & Place VERTICALE su tutte le 64 caselle in ({self.board_cx}, {self.board_cy})...'
         )
         self.markers_msg = self.generate_workspace_markers()
+        self.publish_cloud_and_markers()
 
-        # Server Interactive Marker
         self.server = InteractiveMarkerServer(self, 'workspace_probe_server')
         self.setup_interactive_marker()
         self.server.applyChanges()
 
-        # Timer per pubblicazione periodica dello stato del braccio e marker
         self.timer = self.create_timer(0.04, self.timer_callback)
-        self.cloud_timer = self.create_timer(1.0, self.publish_cloud_and_markers)
-
         self.get_logger().info('✅ Workspace Visualizer pronto! Muovi la sonda in RViz per testare pose verticali.')
-
-    def build_kinematic_chain(self):
-        urdf_str = subprocess.check_output(
-            "xacro $(ros2 pkg prefix robot_arms)/share/robot_arms/urdf/uclv_right_ur5e.urdf.xacro",
-            shell=True
-        ).decode('utf-8')
-        robot = URDF.from_xml_string(urdf_str)
-
-        parent_map = {j.child: j for j in robot.joints}
-        tip_link_name = "tool0"
-        base_link_name = "world"
-
-        curr = tip_link_name
-        joints_in_chain = []
-        while curr != base_link_name:
-            if curr not in parent_map:
-                break
-            j = parent_map[curr]
-            joints_in_chain.append(j)
-            curr = j.parent
-        joints_in_chain.reverse()
-
-        self.chain = PyKDL.Chain()
-        self.joint_names = []
-        self.q_min = []
-        self.q_max = []
-
-        for j in joints_in_chain:
-            f = urdf_pose_to_kdl_frame(j.origin)
-            # In URDF la trasformazione di orig precede la rotazione attorno all'asse del giunto
-            self.chain.addSegment(
-                PyKDL.Segment(j.name + "_orig", PyKDL.Joint(j.name + "_fix", PyKDL.Joint.Fixed), f)
-            )
-            if j.type in ("revolute", "continuous"):
-                axis = PyKDL.Vector(j.axis[0], j.axis[1], j.axis[2]) if j.axis else PyKDL.Vector(0, 0, 1)
-                joint = PyKDL.Joint(j.name, PyKDL.Vector(0, 0, 0), axis, PyKDL.Joint.RotAxis)
-                self.chain.addSegment(PyKDL.Segment(j.child, joint, PyKDL.Frame()))
-                self.joint_names.append(j.name)
-                if j.limit:
-                    self.q_min.append(j.limit.lower)
-                    self.q_max.append(j.limit.upper)
-                else:
-                    self.q_min.append(-2 * math.pi)
-                    self.q_max.append(2 * math.pi)
-
-        # Aggiungiamo il segmento fisso del TCP (centro di presa tra i polpastrelli della Hand-E: +0.22m lungo Z di tool0)
-        self.chain.addSegment(
-            PyKDL.Segment("tcp", PyKDL.Joint("tcp_fixed", PyKDL.Joint.Fixed), PyKDL.Frame(PyKDL.Vector(0, 0, 0.22)))
-        )
-
-        self.q_min = np.array(self.q_min)
-        self.q_max = np.array(self.q_max)
-        self.num_joints = len(self.joint_names)
-
-        self.q_min_kdl = PyKDL.JntArray(self.num_joints)
-        self.q_max_kdl = PyKDL.JntArray(self.num_joints)
-        for i in range(self.num_joints):
-            self.q_min_kdl[i] = self.q_min[i]
-            self.q_max_kdl[i] = self.q_max[i]
 
     def solve_vertical_ik(self, x, y, z, custom_rot=None):
         rot = custom_rot if custom_rot is not None else self.vert_rot
@@ -163,7 +103,7 @@ class RobotWorkspaceVisualizer(Node):
         q_init = PyKDL.JntArray(self.num_joints)
         q_out = PyKDL.JntArray(self.num_joints)
 
-        trial_seeds = [self.current_q] + self.seeds
+        trial_seeds = [self.current_q] + self.dynamic_seeds + self.seeds
         for s in trial_seeds:
             for i in range(self.num_joints):
                 q_init[i] = s[i]
@@ -191,15 +131,15 @@ class RobotWorkspaceVisualizer(Node):
             if z < self.table_surface_z or y > 0.45:
                 continue
 
-            dist_3d = math.sqrt((x - base_pos[0])**2 + (y - base_pos[1])**2 + (z - base_pos[2])**2)
+            dist_3d = math.sqrt((x - base_pos[0]) ** 2 + (y - base_pos[1]) ** 2 + (z - base_pos[2]) ** 2)
             reach_ratio = np.clip((dist_3d - 0.20) / 0.85, 0.0, 1.0)
 
             r = int(np.clip(255 * (reach_ratio * 1.4), 0, 255))
             g = int(np.clip(255 * (1.2 - abs(reach_ratio - 0.35) * 1.8), 0, 255))
             b = int(np.clip(255 * (0.9 - reach_ratio * 1.2), 0, 255))
-            rgb = (r << 16) | (g << 8) | b
+            rgb = int((r << 16) | (g << 8) | b)
 
-            points.append([x, y, z, float(rgb)])
+            points.append([x, y, z, rgb])
 
         fields = [
             PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
@@ -217,7 +157,6 @@ class RobotWorkspaceVisualizer(Node):
         cx, cy, cz = self.board_cx, self.board_cy, self.table_surface_z
         sq_size = self.sq_size
 
-        # 1. Base Scacchiera Ottimizzata (-0.58, -0.22, 0.0)
         board_box = Marker()
         board_box.header.frame_id = 'world'
         board_box.ns = 'chessboard_base'
@@ -236,9 +175,6 @@ class RobotWorkspaceVisualizer(Node):
         board_box.color.a = 0.95
         markers.markers.append(board_box)
 
-        # 2. Test rigoroso su ogni casella per:
-        #    - Presa bassa verticale (Z = 0.035m, asse pinza // asse Z pezzo)
-        #    - Sollevamento verticale anti-collisione sopra gli altri pezzi (Z = 0.160m, > 95mm altezza Re)
         reachable_count = 0
         min_elbow_deg = 180.0
         marker_id = 100
@@ -252,10 +188,9 @@ class RobotWorkspaceVisualizer(Node):
                 ok_grasp, sol_grasp, elb_margin = self.solve_vertical_ik(sq_x, sq_y, cz + 0.035)
                 ok_hover = False
                 if ok_grasp:
-                    # Verifica anche che dalla posa di presa possa salire verticalmente a Z=0.16m senza urtare pezzi vicini
-                    self.seeds.insert(0, sol_grasp)
-                    if len(self.seeds) > 15:
-                        self.seeds.pop()
+                    self.dynamic_seeds.insert(0, sol_grasp)
+                    if len(self.dynamic_seeds) > 10:
+                        self.dynamic_seeds.pop()
                     ok_hover, _, _ = self.solve_vertical_ik(sq_x, sq_y, cz + 0.160)
 
                 is_valid = ok_grasp and ok_hover
@@ -263,7 +198,6 @@ class RobotWorkspaceVisualizer(Node):
                     reachable_count += 1
                     min_elbow_deg = min(min_elbow_deg, math.degrees(elb_margin))
 
-                # Cilindro sulla casella
                 sq_marker = Marker()
                 sq_marker.header.frame_id = 'world'
                 sq_marker.ns = 'chessboard_squares'
@@ -291,18 +225,17 @@ class RobotWorkspaceVisualizer(Node):
 
                 markers.markers.append(sq_marker)
 
-                # Freccia verticale che mostra il vettore di approccio verticale (da Z=0.14m a Z=0.035m)
-                if is_valid and (r in (0, 1, 6, 7)):  # Mostra frecce sulle righe di partenza dei 32 pezzi
+                if is_valid and (r in (0, 1, 6, 7)):
                     arrow = Marker()
                     arrow.header.frame_id = 'world'
                     arrow.ns = 'vertical_grasp_vectors'
                     arrow.id = marker_id + 200
                     arrow.type = Marker.ARROW
                     arrow.action = Marker.ADD
-                    from geometry_msgs.msg import Point
-                    p_top = Point(x=sq_x, y=sq_y, z=cz + 0.11)
-                    p_bot = Point(x=sq_x, y=sq_y, z=cz + 0.025)
-                    arrow.points = [p_top, p_bot]
+                    arrow.points = [
+                        Point(x=sq_x, y=sq_y, z=cz + 0.11),
+                        Point(x=sq_x, y=sq_y, z=cz + 0.025),
+                    ]
                     arrow.scale.x = 0.005
                     arrow.scale.y = 0.010
                     arrow.scale.z = 0.012
@@ -312,7 +245,6 @@ class RobotWorkspaceVisualizer(Node):
                     arrow.color.a = 0.75
                     markers.markers.append(arrow)
 
-        # 3. Testo riepilogativo
         info_marker = Marker()
         info_marker.header.frame_id = 'world'
         info_marker.ns = 'workspace_info'
@@ -421,20 +353,12 @@ class RobotWorkspaceVisualizer(Node):
 
         if is_reachable:
             self.current_q = joint_sol
-            sphere_m.color.r = 0.1
-            sphere_m.color.g = 0.95
-            sphere_m.color.b = 0.1
-            text_m.color.r = 0.1
-            text_m.color.g = 1.0
-            text_m.color.b = 0.2
+            sphere_m.color.r, sphere_m.color.g, sphere_m.color.b = 0.1, 0.95, 0.1
+            text_m.color.r, text_m.color.g, text_m.color.b = 0.1, 1.0, 0.2
             text_m.text = f"RAGGIUNGIBILE [X={p.x:.2f}, Y={p.y:.2f}, Z={p.z:.2f}] (Gomito: {math.degrees(elb_margin):.0f} deg)"
         else:
-            sphere_m.color.r = 0.95
-            sphere_m.color.g = 0.1
-            sphere_m.color.b = 0.1
-            text_m.color.r = 1.0
-            text_m.color.g = 0.2
-            text_m.color.b = 0.2
+            sphere_m.color.r, sphere_m.color.g, sphere_m.color.b = 0.95, 0.1, 0.1
+            text_m.color.r, text_m.color.g, text_m.color.b = 1.0, 0.2, 0.2
             text_m.text = f"NON RAGGIUNGIBILE [X={p.x:.2f}, Y={p.y:.2f}, Z={p.z:.2f}]"
 
         self.server.erase('target_pose_probe')
@@ -465,8 +389,8 @@ def main(args=None):
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
-    except Exception:
-        pass
+    except Exception as e:
+        node.get_logger().error(f'Eccezione non gestita in workspace_visualizer: {e}')
     finally:
         node.destroy_node()
         if rclpy.ok():

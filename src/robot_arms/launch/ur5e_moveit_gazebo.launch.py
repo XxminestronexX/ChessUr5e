@@ -1,5 +1,4 @@
 import os
-import yaml
 from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription, AppendEnvironmentVariable, DeclareLaunchArgument
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -7,16 +6,6 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from launch.substitutions import Command, LaunchConfiguration
-
-
-def load_yaml(file_path):
-    with open(file_path, 'r') as f:
-        return yaml.safe_load(f)
-
-
-def load_file(file_path):
-    with open(file_path, 'r') as f:
-        return f.read()
 
 
 def generate_launch_description():
@@ -32,71 +21,18 @@ def generate_launch_description():
 
     robot_xacro_path = os.path.join(pkg_share, 'urdf', 'uclv_right_ur5e.urdf.xacro')
     board_xacro_path = os.path.join(pkg_share, 'urdf', 'chessboard.urdf.xacro')
-    srdf_path = os.path.join(pkg_share, 'config', 'moveit', 'ur5e.srdf')
-    kinematics_path = os.path.join(pkg_share, 'config', 'moveit', 'kinematics.yaml')
-    joint_limits_path = os.path.join(pkg_share, 'config', 'moveit', 'joint_limits.yaml')
-    moveit_controllers_path = os.path.join(pkg_share, 'config', 'moveit', 'moveit_controllers.yaml')
-    ompl_planning_path = os.path.join(pkg_share, 'config', 'moveit', 'ompl_planning.yaml')
 
-    # Configurazione percorsi risorse Gazebo Sim (src + install)
-    workspace_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(pkg_share))))
-    src_dir = os.path.join(workspace_root, 'src')
-    install_share = os.path.dirname(pkg_share)
+    # Configurazione percorsi risorse Gazebo Sim
+    set_env_install = AppendEnvironmentVariable('GZ_SIM_RESOURCE_PATH', os.path.dirname(pkg_share))
 
-    set_env_src = AppendEnvironmentVariable('GZ_SIM_RESOURCE_PATH', src_dir)
-    set_env_install = AppendEnvironmentVariable('GZ_SIM_RESOURCE_PATH', install_share)
-
-    # Robot Description (URDF) e Semantic (SRDF)
     robot_description_content = Command(['xacro ', robot_xacro_path])
     robot_description = {'robot_description': robot_description_content}
-    robot_description_semantic = {'robot_description_semantic': load_file(srdf_path)}
-    robot_description_kinematics = {'robot_description_kinematics': load_yaml(kinematics_path)}
-    robot_description_planning = {'robot_description_planning': load_yaml(joint_limits_path)}
 
-    # Configurazione OMPL Planning Pipeline per MoveIt 2 (Jazzy)
-    ompl_planning_pipeline_config = {
-        'move_group': {
-            'planning_plugins': ['ompl_interface/OMPLPlanner'],
-            'request_adapters': [
-                'default_planning_request_adapters/ResolveConstraintFrames',
-                'default_planning_request_adapters/ValidateWorkspaceBounds',
-                'default_planning_request_adapters/CheckStartStateBounds',
-                'default_planning_request_adapters/CheckStartStateCollision',
-            ],
-            'response_adapters': [
-                'default_planning_response_adapters/AddTimeOptimalParameterization',
-                'default_planning_response_adapters/ValidateSolution',
-                'default_planning_response_adapters/DisplayMotionPath',
-            ],
-        }
-    }
-    ompl_yaml = load_yaml(ompl_planning_path)
-    ompl_planning_pipeline_config['move_group'].update(ompl_yaml)
-
-    moveit_controllers = load_yaml(moveit_controllers_path)
-
-    planning_scene_monitor_parameters = {
-        'publish_planning_scene': True,
-        'publish_geometry_updates': True,
-        'publish_state_updates': True,
-        'publish_transforms_updates': True,
-    }
-
-    # Nodo MoveIt 2: move_group
-    move_group_node = Node(
-        package='moveit_ros_move_group',
-        executable='move_group',
-        output='screen',
-        parameters=[
-            robot_description,
-            robot_description_semantic,
-            robot_description_kinematics,
-            robot_description_planning,
-            ompl_planning_pipeline_config,
-            moveit_controllers,
-            planning_scene_monitor_parameters,
-            {'use_sim_time': True},
-        ],
+    # Nodo MoveIt 2: move_group (incluso da move_group.launch.py)
+    move_group = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_share, 'launch', 'move_group.launch.py')
+        )
     )
 
     # Robot State Publisher
@@ -186,14 +122,13 @@ def generate_launch_description():
 
     launch_nodes = [
         declare_elo_arg,
-        set_env_src,
         set_env_install,
         gazebo,
         robot_state_publisher,
         spawn_robot,
         spawn_chessboard,
         clock_bridge,
-        move_group_node,
+        move_group,
         camera_node,
         stockfish_node,
     ] + controller_nodes

@@ -7,9 +7,9 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
-# uncomment the following section in order to fill in
-# further dependencies manually.
-# find_package(<dependency> REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+
+ament_python_install_package(${PROJECT_NAME})
 
 # Install launch files and scripts.
 install(PROGRAMS
@@ -18,6 +18,7 @@ install(PROGRAMS
   scripts/camera_board_recognition_node.py
   scripts/stockfish_node.py
   scripts/rotate_chessboard.py
+  scripts/spawn_chess_pieces.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 

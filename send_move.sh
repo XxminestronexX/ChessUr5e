@@ -1,30 +1,42 @@
 #!/usr/bin/env bash
 
-# Script per inviare mosse UCI al braccio UR5e
-# Supporta:
-#  1) Modalità interattiva (nessun argomento):
-#       ./send_move.sh
-#  2) Mossa singola:
-#       ./send_move.sh e2e4
-#  3) Stringa di mosse (tra virgolette o separate da spazi o numeri di mossa):
-#       ./send_move.sh "e2e4 e7e5 g1f3"
-#       ./send_move.sh e2e4 e7e5 g1f3
-#       ./send_move.sh "1. e2e4 e7e5 2. g1f3"
+# ==============================================================================
+# Script per inviare mosse UCI al braccio UR5e (Docker o --native / auto-detect)
+# ==============================================================================
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -z "$ROBOT_SPEED_SCALE" ] && [ -f "$PROJECT_DIR/.sim_speed_scale" ]; then
-    ROBOT_SPEED_SCALE="$(cat "$PROJECT_DIR/.sim_speed_scale")"
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/_common.sh"
+
+MODE_ARG=""
+if [ "${1:-}" = "--native" ] || [ "${1:-}" = "--docker" ]; then
+    MODE_ARG="$1"
+    shift
 fi
 
-DOCKER_FLAGS="-i"
-if [ -t 0 ]; then
-    DOCKER_FLAGS="-it"
-fi
+detect_mode "$MODE_ARG"
+load_speed_scale
 
-if [ $# -eq 0 ]; then
-    # Nessun parametro -> Console interattiva
-    docker exec $DOCKER_FLAGS -e ROBOT_SPEED_SCALE="${ROBOT_SPEED_SCALE:-1.0}" chess_ur5e_sim bash -c "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 moveit_uci_mover.py"
+if [ "$MODE" = "docker" ]; then
+    if [ $# -eq 0 ]; then
+        docker exec $DOCKER_FLAGS -e ROBOT_SPEED_SCALE="$ROBOT_SPEED_SCALE" "$CONTAINER_NAME" bash -c \
+            "source /opt/ros/jazzy/setup.bash && source install/setup.bash && ros2 run robot_arms moveit_uci_mover.py"
+    elif [ "$1" = "rotate" ]; then
+        DEG="${2:-25}"
+        docker exec $DOCKER_FLAGS -e ROBOT_SPEED_SCALE="$ROBOT_SPEED_SCALE" "$CONTAINER_NAME" bash -c \
+            "source /opt/ros/jazzy/setup.bash && source install/setup.bash && ros2 run robot_arms rotate_chessboard.py \"$DEG\""
+    else
+        docker exec $DOCKER_FLAGS -e ROBOT_SPEED_SCALE="$ROBOT_SPEED_SCALE" "$CONTAINER_NAME" bash -c \
+            "source /opt/ros/jazzy/setup.bash && source install/setup.bash && ros2 run robot_arms moveit_uci_mover.py \"$*\""
+    fi
 else
-    # Esegue la sequenza di mosse in ordine
-    docker exec $DOCKER_FLAGS -e ROBOT_SPEED_SCALE="${ROBOT_SPEED_SCALE:-1.0}" chess_ur5e_sim bash -c "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 moveit_uci_mover.py \"$*\""
+    source_ros_env
+    if [ $# -eq 0 ]; then
+        ros2 run robot_arms moveit_uci_mover.py
+    elif [ "$1" = "rotate" ]; then
+        DEG="${2:-25}"
+        ros2 run robot_arms rotate_chessboard.py "$DEG"
+    else
+        ros2 run robot_arms moveit_uci_mover.py "$*"
+    fi
 fi
