@@ -519,30 +519,69 @@ AF. Supporto Nativo Robot Reale vs Umano: Rilevamento Ottico Autonomo 100% delle
      sistema lo avvisa a video senza effettuare chiamate a Stockfish né mosse incontrollate del robot.
 
 
+AG. Riorganizzazione Repository, Build Nativa/Docker e Predisposizione Robot Reale (Dicembre 2026):
+- Eliminazione Duplicati e Struttura Autoesplicativa:
+  * Rimossi i 4 file duplicati nella root; unica sorgente di verità in 'src/robot_arms/scripts/':
+    - vision/camera_board_recognition_node.py
+    - engine/stockfish_node.py
+    - control/moveit_uci_mover.py, gazebo_sim_adapter.py, gripper_cad.py
+    - tools/rotate_chessboard.py, workspace_visualizer.py
+  * Spostate in 'simulation/' le utility Gazebo (spawn_utils.py, spawn_all.py, spawn_*.py, test_pick_place_e2e4.py, sim_camera_perception.py).
+  * Spostata la documentazione in 'docs/' (CONTEXT_SESSION.txt, CHECKPOINT_README.md, GRIPPER_CAD_MAPPING.md).
+  * Aggiornato 'src/robot_arms/CMakeLists.txt' e risoluzione automatica di PROJECT_ROOT / sys.path.
+- Separazione Build Docker vs Nativa:
+  * Docker usa 'build/' e 'install/'; l'ambiente nativo usa 'build_native/' e 'install_native/' (entrambi in .gitignore) per evitare conflitti di permessi/symlink.
+  * 'start_sim.sh' e 'start_sim_native.sh' verificano automaticamente se la build è mancante o non aggiornata (o se passato '-b') ed eseguono 'colcon build --symlink-install --paths src/robot_arms'.
+  * Supporto flag '-d <elo>' (1320-3190), '-v <velocita>' (0.1-1.0) e '-b' (force rebuild).
+- Separazione Adapter Gazebo vs Robot Reale:
+  * Estratto 'src/robot_arms/scripts/control/gazebo_sim_adapter.py' (RealRobotAdapter no-op + GazeboSimAdapter con SetEntityPose) e 'src/robot_arms/scripts/control/gripper_cad.py' (calcolo chiusura pinza 0..255 da CAD STL).
+  * 'moveit_uci_mover.py' supporta '--real-robot' / '--real' (o REAL_ROBOT=1): imposta use_sim_time=False e usa RealRobotAdapter senza dipendere da ros_gz_interfaces.
+  * 'camera_board_recognition_node.py' reso configurabile via parametri ROS 2: image_topic, camera_info_topic (intrinseci reali K/D), camera_frame, use_optical_frame, use_sim_time.
+  * Aggiunto launch dedicato 'src/robot_arms/launch/ur5e_real_chess.launch.py' per il deploy su robot reale.
+
+  Comandi rapidi di avvio:
+  - Simulazione Docker:  ./start_sim.sh [-d 2000] [-v 1.0] [-b]
+  - Simulazione Nativa:  ./start_sim_native.sh [-d 2000] [-v 1.0] [-b]
+  - Robot Reale (Docker su questo PC):
+      1) Driver UR5e + MoveIt 2 + gripper + realsense2_camera attivi
+      2) ./start_real.sh [-d 2000] [-v 0.2] [-b]
+  - Robot Reale (Nativo):
+      1) Driver UR5e + MoveIt 2 + gripper + realsense2_camera attivi
+      2) ros2 launch robot_arms ur5e_real_chess.launch.py elo:=2000
+      3) ./send_move_native.sh --real-robot
+
+
 4. FILE E STRUTTURA DEL REPOSITORY
 --------------------------------------------------------------------------------
 ChessUr5e/
 ├── download_setup.sh                # Setup automatico dipendenze e pesi AI (Docker & Nativo)
-├── start_sim.sh                     # Avvio simulazione Gazebo + MoveIt 2 (Docker)
-├── stop_sim.sh                      # Arresto simulazione (Docker)
-├── send_move.sh                     # Interfaccia partita Umano vs Stockfish (Docker)
+├── start_sim.sh                     # Avvio simulazione Gazebo + MoveIt 2 (Docker, auto-build)
+├── start_real.sh                    # Avvio su robot reale + RealSense D435 via Docker (no Gazebo)
+├── stop_sim.sh                      # Arresto container Docker (chess_ur5e_sim / chess_ur5e_real)
+├── send_move.sh                     # Interfaccia partita Docker (auto-rileva sim vs real)
+├── start_sim_native.sh              # Avvio simulazione nativa (build_native/ + install_native/)
+├── send_move_native.sh              # Interfaccia partita nativa (supporta --real-robot)
 ├── watch_fen.sh                     # Finestra terminale monitor FEN live e diagramma ASCII
-├── rotate_chessboard.sh / .py       # Tool per testare rotazioni arbitrarie della scacchiera
-├── start_sim_native.sh              # Avvio simulazione nativa (SENZA Docker)
-├── send_move_native.sh              # Interfaccia partita nativa (SENZA Docker)
-├── moveit_uci_mover.py              # Controllore MoveIt 2: Arrocco, En Passant, Home ArUco
-├── camera_board_recognition_node.py # Nodo ROS 2 RealSense D435, ArUco 3D e ChessQueries
-├── stockfish_node.py                # Nodo ROS 2 motore Stockfish 16 (contromosse per il Nero)
-├── spawn_utils.py                   # Pose ArUco/scacchiera da visione e spawn Gazebo
-├── spawn_all.py                     # Schieramento iniziale 32 pezzi
+├── rotate_chessboard.sh             # Wrapper rotazione scacchiera (Docker & Nativo)
+├── simulation/                      # Utility Gazebo: spawn_utils.py, spawn_all.py, test_*.py
+├── visual/                          # Tool di ispezione FEN e confronto stato Gazebo
+├── docs/                            # CONTEXT_SESSION.txt, CHECKPOINT_README.md, GRIPPER_CAD_MAPPING.md
 ├── chessqueries/                    # Codice sorgente Python del modello ViT-L/14 + DETR
 ├── checkpoints/release/             # Pesi AI safetensors (scaricati tramite download_setup.sh)
 ├── README.md                        # Documentazione completa del progetto
 └── src/robot_arms/
     ├── CMakeLists.txt
     ├── package.xml
+    ├── scripts/
+    │   ├── vision/camera_board_recognition_node.py
+    │   ├── engine/stockfish_node.py
+    │   ├── control/moveit_uci_mover.py
+    │   ├── control/gazebo_sim_adapter.py
+    │   ├── control/gripper_cad.py
+    │   └── tools/{rotate_chessboard.py,workspace_visualizer.py}
     ├── launch/
-    │   └── ur5e_moveit_gazebo.launch.py   # Launch file Gazebo, MoveIt 2, Camera e Stockfish
+    │   ├── ur5e_moveit_gazebo.launch.py   # Launch simulazione Gazebo + MoveIt 2 + Camera + Stockfish
+    │   └── ur5e_real_chess.launch.py      # Launch robot reale (Camera D435 + Stockfish, use_sim_time=False)
     ├── worlds/
     │   └── chess_world.sdf                # Mondo Gazebo con ogre2 e gz-sim-sensors-system
     ├── config/moveit/

@@ -12,21 +12,6 @@ Uso:
 """
 
 import sys
-import math
-import time
-
-import rclpy
-from rclpy.node import Node
-from ros_gz_interfaces.srv import SetEntityPose
-from std_srvs.srv import Trigger
-
-from spawn_utils import (
-    get_chessboard_gazebo_pose,
-    get_aruco_world_pose,
-    get_photo_shoot_world_pose,
-)
-
-
 import os
 import sys
 import time
@@ -39,6 +24,11 @@ import rclpy
 from rclpy.node import Node
 from ros_gz_interfaces.srv import SetEntityPose
 from std_srvs.srv import Trigger
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..', '..'))
+_SIM_DIR = os.path.join(_PROJECT_ROOT, 'simulation')
+if _SIM_DIR not in sys.path:
+    sys.path.insert(0, _SIM_DIR)
 
 from spawn_utils import (
     get_chessboard_gazebo_pose,

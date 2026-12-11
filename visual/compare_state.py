@@ -30,6 +30,9 @@ def get_real_gazebo_pieces():
     # Recupera posa reale della scacchiera in Gazebo se disponibile
     cx, cy, cz, cb_yaw = -0.58, -0.22, 1.01, math.pi
     try:
+        sim_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'simulation'))
+        if sim_dir not in sys.path:
+            sys.path.insert(0, sim_dir)
         from spawn_utils import get_chessboard_gazebo_pose
         cx, cy, cz, cb_yaw = get_chessboard_gazebo_pose()
     except Exception:

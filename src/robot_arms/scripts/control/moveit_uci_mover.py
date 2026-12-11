@@ -17,7 +17,6 @@ Uso:
 """
 import os
 import sys
-import struct
 import time
 import math
 import re
@@ -37,12 +36,20 @@ from builtin_interfaces.msg import Duration
 from moveit_msgs.srv import GetPositionIK, GetCartesianPath
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, RobotState
-from ros_gz_interfaces.srv import SetEntityPose
 from std_srvs.srv import Trigger
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 from urdf_parser_py.urdf import URDF
 import chess
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..', '..'))
+for _extra_dir in (
+    os.path.join(_PROJECT_ROOT, 'simulation'),
+    os.path.join(_PROJECT_ROOT, 'src', 'robot_arms', 'scripts', 'control'),
+    os.path.join(_PROJECT_ROOT, 'src', 'robot_arms', 'scripts', 'tools'),
+):
+    if _extra_dir not in sys.path:
+        sys.path.insert(0, _extra_dir)
 
 from spawn_utils import (
     get_chessboard_world_pose,
@@ -51,91 +58,8 @@ from spawn_utils import (
     get_square_world_pose,
     is_aruco_currently_detected
 )
-
-
-def read_stl_vertices(path: str) -> np.ndarray:
-    """Legge i vertici da un file STL binario o ASCII (coordinate in mm)."""
-    with open(path, 'rb') as f:
-        f.read(80)
-        count_bytes = f.read(4)
-        if len(count_bytes) < 4:
-            raise ValueError(f"STL non valido: {path}")
-        n_tris = struct.unpack('<I', count_bytes)[0]
-        f.seek(0, os.SEEK_END)
-        if f.tell() == 84 + n_tris * 50:
-            f.seek(84)
-            data = np.fromfile(f, dtype=np.dtype([
-                ('normal', '<3f4'), ('v1', '<3f4'), ('v2', '<3f4'), ('v3', '<3f4'), ('attr', '<u2'),
-            ]), count=n_tris)
-            return np.vstack([data['v1'], data['v2'], data['v3']])
-        f.seek(0)
-        pts = []
-        for line in f:
-            s = line.decode('utf-8', errors='ignore').strip()
-            if s.startswith('vertex '):
-                parts = s.split()
-                pts.append([float(parts[1]), float(parts[2]), float(parts[3])])
-        return np.array(pts, dtype=np.float32)
-
-
-def compute_piece_gripper_cmds_from_cad(grasp_heights_m: dict) -> dict[str, int]:
-    """
-    Calcola dal CAD (*.stl) la chiusura della pinza Robotiq Hand-E (0=tutta aperta 50mm, 255=tutta chiusa 0mm)
-    alla quota di presa di ciascun pezzo.
-    """
-    fallback_cmds = {
-        'pawn':   176,  # ~15.5 mm (collare/corpo nella fascia ±8mm)
-        'rook':   183,  # ~14.2 mm
-        'knight': 168,  # ~17.1 mm (asse ganasce Y)
-        'bishop': 165,  # ~17.6 mm
-        'queen':  193,  # ~12.2 mm
-        'king':   188,  # ~13.2 mm
-    }
-    mesh_files = {
-        'pawn':   'pedone_fide.stl',
-        'rook':   'torre_fide.stl',
-        'knight': 'cavallo_fide.stl',
-        'bishop': 'alfiere_fide.stl',
-        'queen':  'regina_fide.stl',
-        'king':   're_fide.stl',
-    }
-    candidate_dirs = [
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'robot_arms', 'meshes', 'scacchi'),
-        os.path.join(os.getcwd(), 'src', 'robot_arms', 'meshes', 'scacchi'),
-        '/workspace/ChessUr5e/src/robot_arms/meshes/scacchi',
-    ]
-    try:
-        from ament_index_python.packages import get_package_share_directory
-        candidate_dirs.append(os.path.join(get_package_share_directory('robot_arms'), 'meshes', 'scacchi'))
-    except Exception:
-        pass
-
-    meshes_dir = next((d for d in candidate_dirs if os.path.isdir(d)), None)
-    if meshes_dir is None:
-        return fallback_cmds
-
-    cmds = {}
-    for ptype, fname in mesh_files.items():
-        fpath = os.path.join(meshes_dir, fname)
-        if not os.path.exists(fpath):
-            cmds[ptype] = fallback_cmds[ptype]
-            continue
-        try:
-            verts = read_stl_vertices(fpath)
-            gz_mm = grasp_heights_m.get(ptype, 0.030) * 1000.0
-            # Il pedone ha un collo stretto a 24mm (8mm) ma collare/corpo a 15.45mm nella fascia ±8mm dei polpastrelli
-            z_margin = 8.0 if ptype == 'pawn' else 3.0
-            mask = (verts[:, 2] >= gz_mm - z_margin) & (verts[:, 2] <= gz_mm + z_margin)
-            vg = verts[mask] if np.any(mask) else verts
-            dx = float(vg[:, 0].max() - vg[:, 0].min())
-            dy = float(vg[:, 1].max() - vg[:, 1].min())
-            # Le ganasce chiudono lungo l'asse Y del mondo (Yaw=pi/2); il cavallo non è assialsimmetrico
-            width_mm = dy if ptype == 'knight' else max(dx, dy)
-            cmd = int(round(255.0 * (1.0 - width_mm / 50.0)))
-            cmds[ptype] = max(0, min(255, cmd))
-        except Exception:
-            cmds[ptype] = fallback_cmds[ptype]
-    return cmds
+from gripper_cad import compute_piece_gripper_cmds_from_cad
+from gazebo_sim_adapter import GazeboSimAdapter, RealRobotAdapter
 
 
 def urdf_pose_to_kdl_frame(origin):
@@ -150,12 +74,14 @@ def urdf_pose_to_kdl_frame(origin):
 
 
 class MoveItUCIChessMover(Node):
-    def __init__(self):
+    def __init__(self, real_robot: bool = False):
+        self.real_robot = bool(real_robot or os.environ.get('REAL_ROBOT', '').lower() in ('1', 'true', 'yes'))
         super().__init__(
             'moveit_uci_chess_mover',
-            parameter_overrides=[rclpy.parameter.Parameter('use_sim_time', rclpy.Parameter.Type.BOOL, True)]
+            parameter_overrides=[rclpy.parameter.Parameter('use_sim_time', rclpy.Parameter.Type.BOOL, not self.real_robot)]
         )
-        self.get_logger().info('♟️ Inizializzazione MoveIt 2 UCI Chess Mover...')
+        mode_str = 'ROBOT REALE' if self.real_robot else 'SIMULAZIONE GAZEBO'
+        self.get_logger().info(f'♟️ Inizializzazione MoveIt 2 UCI Chess Mover [{mode_str}]...')
 
         self.joint_names = [
             'shoulder_pan_joint',
@@ -186,7 +112,7 @@ class MoveItUCIChessMover(Node):
             'queen':  0.045,
             'king':   0.050,
         }
-        self.piece_gripper_cmds = compute_piece_gripper_cmds_from_cad(self.piece_grasp_heights)
+        self.piece_gripper_cmds = compute_piece_gripper_cmds_from_cad(self.piece_grasp_heights, project_root=_PROJECT_ROOT)
         self.get_logger().info(f"🤏 Chiusura pinza CAD (0=aperta, 255=chiusa): {self.piece_gripper_cmds}")
 
         # Mappa in tempo reale delle 64 caselle -> nome modello Gazebo e colore
@@ -198,15 +124,9 @@ class MoveItUCIChessMover(Node):
         self.game_board = chess.Board()
         self.canonical_fen_pub = self.create_publisher(String, '/chessboard/canonical_fen', 10)
 
-        # Stato aggancio pezzo (Grasp Attachment)
-        self.attached_piece = None
-        self.attached_is_black = False
-
         # Fattore velocità robot (0.1 - 1.0, default 1.0)
         self.speed_scale = self._load_speed_scale()
         self.get_logger().info(f"⚡ Velocità robot configurata: {self.speed_scale * 100:.0f}% (v={self.speed_scale:.2f})")
-
-        self.piece_z_offset = -0.024
 
         # Memoria dell'ultima terna ArUco validata: (ax, ay, az, ar_yaw)
         self.last_aruco_pose = None
@@ -224,9 +144,9 @@ class MoveItUCIChessMover(Node):
         self.exec_client = ActionClient(self, ExecuteTrajectory, '/execute_trajectory')
         self.move_group_client = ActionClient(self, MoveGroup, '/move_action')
 
-        # Action Client per il gripper e servizio Gazebo per posa pezzo
+        # Action Client per il gripper e adapter ambiente (Gazebo vs Robot Reale)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory')
-        self.set_pose_client = self.create_client(SetEntityPose, '/world/empty/set_pose')
+        self.env_adapter = RealRobotAdapter() if self.real_robot else GazeboSimAdapter(self, get_chessboard_world_pose)
         self.camera_client = self.create_client(Trigger, '/chessboard_camera/snapshot_and_recognize')
         self.aruco_only_client = self.create_client(Trigger, '/chessboard_camera/detect_aruco_only')
         self.stockfish_client = self.create_client(Trigger, '/stockfish/compute_best_move')
@@ -236,7 +156,7 @@ class MoveItUCIChessMover(Node):
         raw_val = os.environ.get('ROBOT_SPEED_SCALE')
         if raw_val is None:
             for candidate in (
-                os.path.join(os.path.dirname(os.path.abspath(__file__)), '.sim_speed_scale'),
+                os.path.join(_PROJECT_ROOT, '.sim_speed_scale'),
                 os.path.join(os.getcwd(), '.sim_speed_scale'),
                 '/workspace/ChessUr5e/.sim_speed_scale',
             ):
@@ -338,31 +258,7 @@ class MoveItUCIChessMover(Node):
         if all(j in name_to_pos for j in self.joint_names):
             self.current_q = [name_to_pos[j] for j in self.joint_names]
             self.current_js_msg = msg
-
-            if self.attached_piece is not None and self.set_pose_client.service_is_ready():
-                now_mono = time.monotonic()
-                if not hasattr(self, '_last_pose_update') or (now_mono - self._last_pose_update) >= 0.05:
-                    self._last_pose_update = now_mono
-                    try:
-                        t = self.tf_buffer.lookup_transform('world', 'hande_tcp_link', rclpy.time.Time())
-                        req = SetEntityPose.Request()
-                        req.entity.name = self.attached_piece
-                        req.pose.position.x = float(t.transform.translation.x)
-                        req.pose.position.y = float(t.transform.translation.y)
-                        
-                        # Il pezzo non deve MAI scendere sotto il piano superiore della scacchiera (1.0112)
-                        min_resting_z = 1.0112
-                        piece_z = t.transform.translation.z + 1.0 + self.piece_z_offset
-                        req.pose.position.z = float(max(min_resting_z, piece_z))
-                        
-                        yaw = math.pi / 2.0 if self.attached_is_black else -math.pi / 2.0
-                        req.pose.orientation.x = 0.0
-                        req.pose.orientation.y = 0.0
-                        req.pose.orientation.z = math.sin(yaw / 2.0)
-                        req.pose.orientation.w = math.cos(yaw / 2.0)
-                        self.set_pose_client.call_async(req)
-                    except Exception:
-                        pass
+            self.env_adapter.sync_attached_piece(self.tf_buffer)
 
     def make_vertical_pose(self, x, y, z, cb_yaw=None):
         if cb_yaw is None:
@@ -528,13 +424,15 @@ class MoveItUCIChessMover(Node):
         pt.time_from_start = Duration(sec=sec, nanosec=nanosec)
         goal.trajectory.points.append(pt)
 
-        self.gripper_client.wait_for_server(timeout_sec=5.0)
+        if not self.gripper_client.wait_for_server(timeout_sec=5.0):
+            self.get_logger().warn("⚠️ Action /gripper_controller/follow_joint_trajectory non disponibile.")
+            return
         fut = self.gripper_client.send_goal_async(goal)
-        rclpy.spin_until_future_complete(self, fut)
-        gh = fut.result()
+        rclpy.spin_until_future_complete(self, fut, timeout_sec=3.0)
+        gh = fut.result() if fut.done() else None
         if gh and gh.accepted:
             res_fut = gh.get_result_async()
-            rclpy.spin_until_future_complete(self, res_fut)
+            rclpy.spin_until_future_complete(self, res_fut, timeout_sec=max(3.0, effective_duration + 2.0))
 
     def pick_and_place_piece(self, piece_name, ptype, is_black, src_x, src_y, dst_x, dst_y, board_z):
         """
@@ -570,13 +468,11 @@ class MoveItUCIChessMover(Node):
         self.get_logger().info(f'   [MoveIt 2] Discesa cartesiana VERTICALE sul pezzo {piece_name} (Z={grasp_z*1000:.0f}mm)...')
         self.moveit_plan_and_execute_cartesian([self.make_vertical_pose(src_x, src_y, grasp_z)], max_step=0.01, duration_scale=0.6)
 
-        # 3. Chiusura pinza calibrata dal CAD del pezzo e aggancio
+        # 3. Chiusura pinza calibrata dal CAD del pezzo e aggancio (solo simulazione)
         close_cmd = self.piece_gripper_cmds.get(ptype, 200)
         self.get_logger().info(f'   [MoveIt 2] Presa {piece_name} ({ptype}) -> chiusura pinza cmd={close_cmd}/255...')
         self.set_gripper_cmd(close_cmd, duration_sec=0.35)
-        self.piece_z_offset = -grasp_offset
-        self.attached_is_black = is_black
-        self.attached_piece = piece_name
+        self.env_adapter.attach_piece(piece_name, is_black, grasp_offset)
 
         # 4. Sollevamento cartesiano 100% verticale
         self.get_logger().info(f'   [MoveIt 2] Sollevamento cartesiano VERTICALE a Z={hover_z*1000:.0f}mm...')
@@ -603,19 +499,7 @@ class MoveItUCIChessMover(Node):
         # 7. Rilascio del pezzo e apertura pinza (0 = tutta aperta)
         self.get_logger().info(f'   [MoveIt 2] Rilascio {piece_name}...')
         self.set_gripper_cmd(0, duration_sec=0.35)
-        self.attached_piece = None
-        if self.set_pose_client.service_is_ready():
-            req = SetEntityPose.Request()
-            req.entity.name = piece_name
-            req.pose.position.x = float(dst_x)
-            req.pose.position.y = float(dst_y)
-            req.pose.position.z = 1.0112  # Quota calibrata perfetta sulla superficie della scacchiera
-            _, _, _, cb_yaw = get_chessboard_world_pose()
-            yaw = cb_yaw + 1.5708 + (math.pi if is_black else 0.0)
-            req.pose.orientation.z = math.sin(yaw / 2.0)
-            req.pose.orientation.w = math.cos(yaw / 2.0)
-            fut = self.set_pose_client.call_async(req)
-            rclpy.spin_until_future_complete(self, fut, timeout_sec=2.0)
+        self.env_adapter.detach_piece(piece_name, is_black, dst_x, dst_y, board_z)
 
         # 8. Risalita cartesiana 100% verticale di disimpegno
         self.get_logger().info(f'   [MoveIt 2] Risalita cartesiana VERTICALE di disimpegno (Z={hover_z*1000:.0f}mm)...')
@@ -659,16 +543,8 @@ class MoveItUCIChessMover(Node):
         dst_x, dst_y, _ = self.square_to_world_xy(dst_sq)
 
         if src_sq == 'e2' and 'e2' in self.board_state:
-            piece_name, ptype, is_black = self.board_state['e2']
-            if self.set_pose_client.service_is_ready():
-                req_init = SetEntityPose.Request()
-                req_init.entity.name = piece_name
-                req_init.pose.position.x = float(src_x)
-                req_init.pose.position.y = float(src_y)
-                req_init.pose.position.z = float(board_z + 1.0 + 0.0002)
-                req_init.pose.orientation.z = math.sin(-math.pi / 4.0)
-                req_init.pose.orientation.w = math.cos(-math.pi / 4.0)
-                self.set_pose_client.call_async(req_init)
+            piece_name, _, _ = self.board_state['e2']
+            self.env_adapter.prepare_piece(piece_name, src_x, src_y, board_z)
 
         if src_sq not in self.board_state:
             self.get_logger().warn(
@@ -1196,8 +1072,9 @@ def parse_uci_sequence(text_or_list):
 
 
 def main(args=None):
+    real_robot = ('--real-robot' in sys.argv[1:]) or ('--real' in sys.argv[1:])
     rclpy.init(args=args)
-    node = MoveItUCIChessMover()
+    node = MoveItUCIChessMover(real_robot=real_robot)
     try:
         node.wait_ready()
 

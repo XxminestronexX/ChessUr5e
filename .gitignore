@@ -3,7 +3,10 @@
 # ==========================================
 build/
 install/
+build_native/
+install_native/
 log/
+.sim_speed_scale
 images/
 COLCON_IGNORE
 AMENT_IGNORE
@@ -52,6 +55,7 @@ latest_chessboard_snapshot.jpg
 latest_recognition_viz.jpg
 test_camera_view.jpg
 detected_chessboard_pose.json
+calibrated_camera_extrinsics.yaml
 *.jpg
 *.png
 

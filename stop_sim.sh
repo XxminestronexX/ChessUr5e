@@ -4,13 +4,17 @@
 # Script per arrestare la simulazione Gazebo e il container
 # ==============================================================================
 
-CONTAINER_NAME="chess_ur5e_sim"
+echo "🛑 Arresto dei container ChessUr5e..."
 
-echo "🛑 Arresto della simulazione..."
+STOPPED=false
+for CONTAINER_NAME in chess_ur5e_sim chess_ur5e_real; do
+    if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+        docker stop "$CONTAINER_NAME" > /dev/null
+        echo "✅ Container '${CONTAINER_NAME}' arrestato."
+        STOPPED=true
+    fi
+done
 
-if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
-    docker stop "$CONTAINER_NAME" > /dev/null
-    echo "✅ Simulazione arrestata con successo."
-else
-    echo "ℹ️  La simulazione non è attualmente in esecuzione."
+if [ "$STOPPED" = false ]; then
+    echo "ℹ️  Nessun container ChessUr5e è attualmente in esecuzione."
 fi

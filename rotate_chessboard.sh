@@ -16,12 +16,16 @@ if [ -t 0 ]; then
 fi
 
 if docker ps --format '{{.Names}}' | grep -q "^chess_ur5e_sim$"; then
-    docker exec $DOCKER_FLAGS chess_ur5e_sim bash -c "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 rotate_chessboard.py $1"
+    docker exec $DOCKER_FLAGS chess_ur5e_sim bash -c "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 src/robot_arms/scripts/tools/rotate_chessboard.py $1"
 else
     # Ambiente nativo senza docker
     PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     ROS_VERSION="${ROS_DISTRO:-jazzy}"
     source "/opt/ros/${ROS_VERSION}/setup.bash"
-    source "$PROJECT_DIR/install/setup.bash"
-    python3 "$PROJECT_DIR/rotate_chessboard.py" "$1"
+    if [ -f "$PROJECT_DIR/install_native/setup.bash" ]; then
+        source "$PROJECT_DIR/install_native/setup.bash"
+    elif [ -f "$PROJECT_DIR/install/setup.bash" ]; then
+        source "$PROJECT_DIR/install/setup.bash"
+    fi
+    python3 "$PROJECT_DIR/src/robot_arms/scripts/tools/rotate_chessboard.py" "$1"
 fi

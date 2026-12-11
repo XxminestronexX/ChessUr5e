@@ -11,19 +11,22 @@ IMAGE_NAME="ros2-jazzy-gazebo"
 
 ELO=2000
 SPEED=1.0
+FORCE_BUILD=false
 
-while getopts "d:v:h" opt; do
+while getopts "d:v:bh" opt; do
     case "$opt" in
         d) ELO="$OPTARG" ;;
         v) SPEED="$OPTARG" ;;
+        b) FORCE_BUILD=true ;;
         h)
-            echo "Uso: $0 [-d <elo>] [-v <velocita>]"
+            echo "Uso: $0 [-d <elo>] [-v <velocita>] [-b]"
             echo "  -d <elo>       Punteggio Elo Stockfish (default: 2000, range Stockfish: 1320-3190)"
             echo "  -v <velocita>  Percentuale velocità robot da 0.1 a 1.0 (default: 1.0)"
+            echo "  -b             Forza rebuild colcon dentro il container Docker"
             exit 0
             ;;
         *)
-            echo "Uso: $0 [-d <elo>] [-v <velocita>]" >&2
+            echo "Uso: $0 [-d <elo>] [-v <velocita>] [-b]" >&2
             exit 1
             ;;
     esac
@@ -70,6 +73,27 @@ else
     docker restart "$CONTAINER_NAME" > /dev/null
 fi
 
+# 2b. Verifica ed eventuale rebuild colcon dentro Docker se install/ è mancante o non aggiornata
+echo "🔍 Verifica build ROS 2 nel container..."
+docker exec "$CONTAINER_NAME" bash -c "
+    set -e
+    MARKER='install/robot_arms/share/robot_arms/package.xml'
+    NEED_BUILD=false
+    if [ '$FORCE_BUILD' = 'true' ] || [ ! -f 'install/setup.bash' ] || [ ! -f \"\$MARKER\" ]; then
+        NEED_BUILD=true
+    elif [ ! -e 'install/robot_arms/lib/robot_arms/moveit_uci_mover.py' ] || \
+         [ ! -e 'install/robot_arms/lib/robot_arms/camera_board_recognition_node.py' ]; then
+        NEED_BUILD=true
+    elif find src/robot_arms -type f -newer \"\$MARKER\" -print -quit | grep -q .; then
+        NEED_BUILD=true
+    fi
+    if [ \"\$NEED_BUILD\" = 'true' ]; then
+        echo '🔨 Aggiornamento build ROS 2 (colcon build --symlink-install)...'
+        source /opt/ros/jazzy/setup.bash
+        colcon build --symlink-install --paths src/robot_arms
+    fi
+"
+
 # 3. Lancio di Gazebo + MoveIt 2 in background all'interno del container
 echo "🚀 Avvio Gazebo Sim, robot UR5e, controller e MoveIt 2..."
 docker exec -d -e DISPLAY="${DISPLAY:-:0}" "$CONTAINER_NAME" bash -c \
@@ -108,9 +132,9 @@ fi
 echo "✅ Gazebo e MoveIt 2 pronti!"
 
 # 5. Schieramento di tutti i 32 pezzi sulla scacchiera
-echo "♟️  Schieramento dei 32 pezzi sulle caselle (spawn_all.py)..."
+echo "♟️  Schieramento dei 32 pezzi sulle caselle (simulation/spawn_all.py)..."
 docker exec "$CONTAINER_NAME" bash -c \
-    "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 spawn_all.py"
+    "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 simulation/spawn_all.py"
 
 echo ""
 echo "================================================================="

@@ -22,8 +22,11 @@ import json
 import math
 from pathlib import Path
 
-# Assicura che la cartella del progetto (/workspace/ChessUr5e) sia in sys.path
-WORKSPACE_DIR = Path("/workspace/ChessUr5e") if Path("/workspace/ChessUr5e").exists() else Path.cwd()
+# Assicura che la cartella del progetto sia in sys.path
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+WORKSPACE_DIR = _REPO_ROOT if (_REPO_ROOT / "chessqueries").exists() else (
+    Path("/workspace/ChessUr5e") if Path("/workspace/ChessUr5e").exists() else Path.cwd()
+)
 if str(WORKSPACE_DIR) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_DIR))
 
@@ -32,7 +35,7 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, CameraInfo
 from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import String, Empty
 from std_srvs.srv import Trigger
@@ -71,14 +74,27 @@ def ros_image_to_cv2(msg: Image) -> np.ndarray:
 
 class CameraBoardRecognitionNode(Node):
     def __init__(self):
-        super().__init__(
-            'camera_board_recognition_node',
-            parameter_overrides=[rclpy.parameter.Parameter('use_sim_time', rclpy.Parameter.Type.BOOL, True)]
-        )
+        super().__init__('camera_board_recognition_node')
         self.get_logger().info("📷 Inizializzazione nodo Camera D435 + ChessQueries Recognition...")
 
+        # Parametri configurabili (simulazione Gazebo vs RealSense D435 reale)
+        self.declare_parameter('image_topic', '/camera/image_raw')
+        self.declare_parameter('camera_info_topic', '')
+        self.declare_parameter('camera_frame', 'hande_camera_link')
+        self.declare_parameter('use_optical_frame', False)
+        self.declare_parameter('marker_size', 0.05)
+
+        self.image_topic = self.get_parameter('image_topic').get_parameter_value().string_value
+        self.camera_info_topic = self.get_parameter('camera_info_topic').get_parameter_value().string_value
+        self.camera_frame = self.get_parameter('camera_frame').get_parameter_value().string_value
+        self.use_optical_frame = self.get_parameter('use_optical_frame').get_parameter_value().bool_value
+        self.marker_size = self.get_parameter('marker_size').get_parameter_value().double_value
+
+        self.camera_K = None
+        self.camera_dist = None
+
         # Percorsi checkpoint e salvataggio
-        self.workspace_dir = Path("/workspace/ChessUr5e") if Path("/workspace/ChessUr5e").exists() else Path.cwd()
+        self.workspace_dir = WORKSPACE_DIR
         self.images_dir = self.workspace_dir / "images"
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self.ckpt_path = self.workspace_dir / "checkpoints" / "release" / "chessqueries-vitl-644-safetensors-fp16-r1.safetensors"
@@ -100,8 +116,7 @@ class CameraBoardRecognitionNode(Node):
             if hasattr(cv2.aruco, 'ArucoDetector')
             else None
         )
-        self.marker_size = 0.05  # Dimensione fisica marker ArUco (5 cm x 5 cm)
-        self.camera_hfov = 1.45  # Campo visivo orizzontale RealSense D435
+        self.camera_hfov = 1.45  # Fallback campo visivo orizzontale RealSense D435 se CameraInfo assente
         self.detected_aruco_data = None
 
         # Publisher per le pose calcolate via Visione
@@ -131,13 +146,22 @@ class CameraBoardRecognitionNode(Node):
         self.latest_cv_image = None
         self.latest_image_time = 0.0
 
-        # Subscriber stream telecamera D435 da Gazebo
+        # Subscriber stream telecamera D435 (Gazebo o RealSense reale)
         self.img_sub = self.create_subscription(
             Image,
-            '/camera/image_raw',
+            self.image_topic,
             self.image_callback,
             10
         )
+        self.info_sub = None
+        if self.camera_info_topic:
+            self.info_sub = self.create_subscription(
+                CameraInfo,
+                self.camera_info_topic,
+                self.camera_info_callback,
+                10
+            )
+            self.get_logger().info(f"📐 Intrinseci camera da topic: {self.camera_info_topic}")
 
         # Publisher per il FEN rilevato e la mossa identificata
         self.fen_pub = self.create_publisher(String, '/chessboard/detected_fen', 10)
@@ -183,7 +207,7 @@ class CameraBoardRecognitionNode(Node):
 
         # Timer periodico per aggiornare la visualizzazione OpenCV (se attiva)
         self.gui_timer = self.create_timer(0.1, self.update_gui_window)
-        self.get_logger().info("🚀 Nodo Camera D435 operativo! In ascolto su /camera/image_raw")
+        self.get_logger().info(f"🚀 Nodo Camera D435 operativo! In ascolto su {self.image_topic}")
 
     def game_turn_callback(self, msg: String):
         try:
@@ -357,6 +381,24 @@ class CameraBoardRecognitionNode(Node):
 
         return is_valid, "Riconoscimento scacchiera completato" if is_valid else "Anomalia visiva rilevata", final_fen, self.last_detected_move
 
+    def camera_info_callback(self, msg: CameraInfo):
+        """Salva la matrice intrinseca K e i coefficienti di distorsione reali da CameraInfo."""
+        if len(msg.k) == 9 and msg.k[0] > 0.0:
+            self.camera_K = np.array(msg.k, dtype=np.float32).reshape((3, 3))
+            if len(msg.d) > 0:
+                self.camera_dist = np.array(msg.d, dtype=np.float32)
+            else:
+                self.camera_dist = np.zeros(5, dtype=np.float32)
+
+    def _get_camera_intrinsics(self, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
+        if self.camera_K is not None:
+            return self.camera_K, (self.camera_dist if self.camera_dist is not None else np.zeros(5, dtype=np.float32))
+        fx = (w / 2.0) / math.tan(self.camera_hfov / 2.0)
+        fy = fx
+        K = np.array([[fx, 0, w / 2.0], [0, fy, h / 2.0], [0, 0, 1]], dtype=np.float32)
+        dist = np.zeros(5, dtype=np.float32)
+        return K, dist
+
     def get_aruco_guided_crop(self, img: np.ndarray) -> str:
         """
         Rettificazione prospettica perfetta (Warp Perspective 3D -> 2D) guidata dalla terna ArUco:
@@ -371,11 +413,7 @@ class CameraBoardRecognitionNode(Node):
                 return None
 
             idx = list(ids.flatten()).index(0)
-
-            fx = (w / 2.0) / math.tan(self.camera_hfov / 2.0)
-            fy = fx
-            K = np.array([[fx, 0, w / 2.0], [0, fy, h / 2.0], [0, 0, 1]], dtype=np.float32)
-            dist = np.zeros(5, dtype=np.float32)
+            K, dist = self._get_camera_intrinsics(w, h)
 
             rvec, tvec = self._estimate_single_marker_pose(corners[idx], K, dist)
 
@@ -621,12 +659,8 @@ class CameraBoardRecognitionNode(Node):
             idx = list(ids.flatten()).index(0)
             c = corners[idx][0]
 
-            # Intrinseci telecamera D435
-            fx = (w / 2.0) / math.tan(self.camera_hfov / 2.0)
-            fy = fx
-            cx_p, cy_p = w / 2.0, h / 2.0
-            K = np.array([[fx, 0, cx_p], [0, fy, cy_p], [0, 0, 1]], dtype=np.float32)
-            dist = np.zeros(5, dtype=np.float32)
+            # Intrinseci telecamera D435 (da CameraInfo se disponibile, altrimenti fallback HFOV)
+            K, dist = self._get_camera_intrinsics(w, h)
 
             rvec, tvec = self._estimate_single_marker_pose(corners[idx], K, dist)
 
@@ -639,30 +673,35 @@ class CameraBoardRecognitionNode(Node):
 
             # Posa reale della telecamera nel mondo tramite cinematica diretta TF2
             try:
-                t = self.tf_buffer.lookup_transform('world', 'hande_camera_link', rclpy.time.Time())
+                t = self.tf_buffer.lookup_transform('world', self.camera_frame, rclpy.time.Time())
                 t_link = np.array([t.transform.translation.x, t.transform.translation.y, t.transform.translation.z])
                 q_link = [t.transform.rotation.x, t.transform.rotation.y, t.transform.rotation.z, t.transform.rotation.w]
             except Exception as e:
-                self.get_logger().warn(f"TF lookup 'world'->'hande_camera_link' non pronto ({e}), uso fallback cinematico.")
+                self.get_logger().warn(f"TF lookup 'world'->'{self.camera_frame}' non pronto ({e}), uso fallback cinematico.")
                 t_link = np.array([-0.9042, -0.2239, 0.6678])
                 q_link = [0.7068, 0.7074, 0.0, 0.0]
 
             R_link = st.Rotation.from_quat(q_link).as_matrix()
 
-            # Offset fisico del sensore Gazebo montato su hande_camera_link:
-            # <pose>0 0 0 -1.57079633 -1.57079633 0</pose>
-            t_sensor_in_link = np.array([0.0, 0.0, 0.0])
-            R_sensor_in_link = st.Rotation.from_euler('xyz', [-1.57079633, -1.57079633, 0.0]).as_matrix()
+            if self.use_optical_frame:
+                # Su robot reale con frame ottico (X right, Y down, Z fwd), la posa TF è già la terna ottica OpenCV
+                t_cam_world = t_link
+                R_opt_world = R_link
+            else:
+                # Offset fisico del sensore Gazebo montato su hande_camera_link:
+                # <pose>0 0 0 -1.57079633 -1.57079633 0</pose>
+                t_sensor_in_link = np.array([0.0, 0.0, 0.0])
+                R_sensor_in_link = st.Rotation.from_euler('xyz', [-1.57079633, -1.57079633, 0.0]).as_matrix()
 
-            # Matrice di passaggio da terna sensore Gazebo (X fwd, Y left, Z up) a OpenCV (X right, Y down, Z fwd)
-            R_opt_from_gz = np.array([
-                [ 0.0,  0.0, 1.0],
-                [-1.0,  0.0, 0.0],
-                [ 0.0, -1.0, 0.0]
-            ])
+                # Matrice di passaggio da terna sensore Gazebo (X fwd, Y left, Z up) a OpenCV (X right, Y down, Z fwd)
+                R_opt_from_gz = np.array([
+                    [ 0.0,  0.0, 1.0],
+                    [-1.0,  0.0, 0.0],
+                    [ 0.0, -1.0, 0.0]
+                ])
 
-            t_cam_world = t_link + R_link @ t_sensor_in_link
-            R_opt_world = R_link @ R_sensor_in_link @ R_opt_from_gz
+                t_cam_world = t_link + R_link @ t_sensor_in_link
+                R_opt_world = R_link @ R_sensor_in_link @ R_opt_from_gz
 
             # Posa 3D reale dell'ArUco marker nel mondo
             aruco_pos_world = t_cam_world + R_opt_world @ tvec

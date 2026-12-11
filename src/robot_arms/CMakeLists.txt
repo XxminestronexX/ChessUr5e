@@ -13,11 +13,12 @@ find_package(ament_cmake REQUIRED)
 
 # Install launch files and scripts.
 install(PROGRAMS
-  scripts/workspace_visualizer.py
-  scripts/moveit_uci_mover.py
-  scripts/camera_board_recognition_node.py
-  scripts/stockfish_node.py
-  scripts/rotate_chessboard.py
+  scripts/tools/workspace_visualizer.py
+  scripts/control/moveit_uci_mover.py
+  scripts/vision/camera_board_recognition_node.py
+  scripts/engine/stockfish_node.py
+  scripts/tools/rotate_chessboard.py
+  scripts/tools/calibrate_camera_handeye.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 

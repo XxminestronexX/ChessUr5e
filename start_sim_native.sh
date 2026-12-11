@@ -10,19 +10,22 @@ ROS_VERSION="${ROS_DISTRO:-jazzy}"
 
 ELO=2000
 SPEED=1.0
+FORCE_BUILD=false
 
-while getopts "d:v:h" opt; do
+while getopts "d:v:bh" opt; do
     case "$opt" in
         d) ELO="$OPTARG" ;;
         v) SPEED="$OPTARG" ;;
+        b) FORCE_BUILD=true ;;
         h)
-            echo "Uso: $0 [-d <elo>] [-v <velocita>]"
+            echo "Uso: $0 [-d <elo>] [-v <velocita>] [-b]"
             echo "  -d <elo>       Punteggio Elo Stockfish (default: 2000, range Stockfish: 1320-3190)"
             echo "  -v <velocita>  Percentuale velocità robot da 0.1 a 1.0 (default: 1.0)"
+            echo "  -b             Forza rebuild colcon in build_native/ e install_native/"
             exit 0
             ;;
         *)
-            echo "Uso: $0 [-d <elo>] [-v <velocita>]" >&2
+            echo "Uso: $0 [-d <elo>] [-v <velocita>] [-b]" >&2
             exit 1
             ;;
     esac
@@ -68,10 +71,29 @@ export DISPLAY="${DISPLAY:-:0}"
 rm -f "$PROJECT_DIR/detected_chessboard_pose.json"
 
 source "/opt/ros/${ROS_VERSION}/setup.bash"
-source "$PROJECT_DIR/install/setup.bash"
+
+NATIVE_BUILD_DIR="$PROJECT_DIR/build_native"
+NATIVE_INSTALL_DIR="$PROJECT_DIR/install_native"
+NATIVE_PKG_MARKER="$NATIVE_INSTALL_DIR/robot_arms/share/robot_arms/package.xml"
+
+NEED_BUILD=false
+if [ "$FORCE_BUILD" = true ] || [ ! -f "$NATIVE_INSTALL_DIR/setup.bash" ] || [ ! -f "$NATIVE_PKG_MARKER" ]; then
+    NEED_BUILD=true
+elif [ ! -e "$NATIVE_INSTALL_DIR/robot_arms/lib/robot_arms/moveit_uci_mover.py" ]; then
+    NEED_BUILD=true
+elif find "$PROJECT_DIR/src/robot_arms" -type f -newer "$NATIVE_PKG_MARKER" -print -quit | grep -q .; then
+    NEED_BUILD=true
+fi
+
+if [ "$NEED_BUILD" = true ]; then
+    echo "🔨 Aggiornamento build nativa (build_native/ -> install_native/)..."
+    (cd "$PROJECT_DIR" && colcon build --symlink-install --build-base "$NATIVE_BUILD_DIR" --install-base "$NATIVE_INSTALL_DIR" --paths src/robot_arms)
+fi
+
+source "$NATIVE_INSTALL_DIR/setup.bash"
 
 # Export percorso risorse Gazebo
-export GZ_SIM_RESOURCE_PATH="${GZ_SIM_RESOURCE_PATH}:$PROJECT_DIR/src:$PROJECT_DIR/install/share"
+export GZ_SIM_RESOURCE_PATH="${GZ_SIM_RESOURCE_PATH}:$PROJECT_DIR/src:$NATIVE_INSTALL_DIR/share"
 
 # 2. Lancio di Gazebo + MoveIt 2 in background
 echo "🚀 Avvio Gazebo Sim, robot UR5e, controller e MoveIt 2..."
@@ -106,8 +128,8 @@ fi
 echo "✅ Gazebo e MoveIt 2 pronti!"
 
 # 4. Schieramento di tutti i 32 pezzi sulla scacchiera
-echo "♟️  Schieramento dei 32 pezzi sulle caselle (spawn_all.py)..."
-python3 "$PROJECT_DIR/spawn_all.py"
+echo "♟️  Schieramento dei 32 pezzi sulle caselle (simulation/spawn_all.py)..."
+python3 "$PROJECT_DIR/simulation/spawn_all.py"
 
 echo ""
 echo "================================================================="

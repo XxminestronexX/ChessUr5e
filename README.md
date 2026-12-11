@@ -47,12 +47,16 @@ Lo script installerà automaticamente tramite `sudo apt` e `pip` Stockfish 16, P
 
 - **Se usi Docker:**
   ```bash
-  ./start_sim.sh
+  ./start_sim.sh [-d <elo>] [-v <velocita>] [-b]
   ```
-- **Se usi l'ambiente Nativo (SENZA Docker):**
+- **Se usi l'ambiente Nativo (SENZA Docker, usa `build_native/` e `install_native/`):**
   ```bash
-  ./start_sim_native.sh
+  ./start_sim_native.sh [-d <elo>] [-v <velocita>] [-b]
   ```
+  Opzioni disponibili:
+  - `-d <elo>`: punteggio Elo Stockfish (`1320..3190`, default `2000`)
+  - `-v <velocita>`: fattore velocità robot (`0.1..1.0`, default `1.0`)
+  - `-b`: forza `colcon build --symlink-install` prima dell'avvio (comunque automatico se ci sono modifiche)
 Verranno aperti a schermo:
 - La finestra 3D di **Gazebo Sim** con la scacchiera e i 32 pezzi rischierati;
 - La finestra live della telecamera **Intel RealSense D435** con l'overlay del FEN;
@@ -85,6 +89,30 @@ Puoi anche eseguire una sequenza specifica di mosse da riga di comando:
 ```bash
 ./stop_sim.sh
 ```
+
+---
+
+## 🤖 Esecuzione su Robot Reale (UR5e + Robotiq Hand-E + RealSense D435)
+
+Con i driver hardware attivi (`ur_robot_driver` + MoveIt 2, driver pinza su `/gripper_controller/follow_joint_trajectory` e `realsense2_camera`):
+
+### Opzione A: Da questo PC tramite Docker (consigliato)
+```bash
+./start_real.sh [-d <elo>] [-v <velocita>] [-b]
+```
+- Avvia il container `chess_ur5e_real` (`--net=host`, `/dev/bus/usb`), verifica/aggiorna la build, lancia [ur5e_real_chess.launch.py](file:///home/giuseppe/Scrivania/ChessUr5e/src/robot_arms/launch/ur5e_real_chess.launch.py) (`use_sim_time=False`, senza Gazebo) e apre la console partita con `--real-robot` (velocità di default `0.2` per sicurezza).
+- Per inviare comandi in un altro terminale o regolare il serraggio:
+  ```bash
+  GRIPPER_SQUEEZE_MM=2.0 ./send_move.sh --real-robot
+  ```
+- Per fermare il container: `./stop_sim.sh`.
+
+### Opzione B: In ambiente Nativo (su PC con ROS 2 installato)
+```bash
+./start_real_native.sh [-d <elo>] [-v <velocita>] [-b]
+```
+- Compila in `build_native/` → `install_native/` (se necessario), lancia [ur5e_real_chess.launch.py](file:///home/giuseppe/Scrivania/ChessUr5e/src/robot_arms/launch/ur5e_real_chess.launch.py) (`use_sim_time=False`) e apre `./send_move_native.sh --real-robot` (velocità di default `0.2`).
+- Per calibrare gli estrinseci camera senza Docker: `./calibrate_camera_native.sh` (o `--auto`).
 
 ---
 
